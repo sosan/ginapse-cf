@@ -35,6 +35,7 @@ import (
 	storepkg "ginapse-go/internal/store"
 	stubpkg "ginapse-go/internal/stub"
 	vectorpkg "ginapse-go/internal/vector"
+	"ginapse-go/internal/workingmem"
 )
 
 const version = "0.1.0"
@@ -81,11 +82,41 @@ func main() {
 			fmt.Fprintln(os.Stderr, "[ginapse-go] serve error:", err)
 			os.Exit(1)
 		}
+	case "search", "stats", "decay", "doctor", "compact", "sync":
+		rest := os.Args[2:]
+		c, st, asched, err := buildProdCore()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "[ginapse-go]", err)
+			os.Exit(1)
+		}
+		if c.WorkingMemory() != nil {
+			defer c.WorkingMemory().Close() // stop the workingmem sweeper
+		}
+		defer asched.Wait() // drain pending embeds before exit
+		var cerr error
+		switch cmd {
+		case "search":
+			cerr = runSearch(rest, c)
+		case "stats":
+			cerr = runStats(rest, c)
+		case "decay":
+			cerr = runDecay(rest, c)
+		case "doctor":
+			cerr = runDoctor(rest, c)
+		case "compact":
+			cerr = runCompact(rest, c)
+		case "sync":
+			cerr = runSync(rest, st, c)
+		}
+		if cerr != nil {
+			fmt.Fprintln(os.Stderr, "[ginapse-go]", cmd, "error:", cerr)
+			os.Exit(1)
+		}
 	case "version":
 		fmt.Println("ginapse-go", version)
 	default:
 		fmt.Fprintln(os.Stderr, "[ginapse-go] unknown command:", cmd)
-		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|version]")
+		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|version]")
 		os.Exit(1)
 	}
 }
@@ -116,34 +147,34 @@ func runFixtureMCP() error {
 // Returns the core + the async scheduler so callers can drain on exit.
 // Tasks run fire-and-forget in goroutines (TS AsyncScheduler parity);
 // fixture-mode keeps its own inline stub scheduler.
-func buildProdCore() (*core.GinapseCore, *schedpkg.AsyncScheduler, error) {
+func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncScheduler, error) {
 	dbPath := os.Getenv("GINAPSE_DB")
 	if dbPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, fmt.Errorf("home dir: %w", err)
+			return nil, nil, nil, fmt.Errorf("home dir: %w", err)
 		}
 		dbPath = filepath.Join(home, ".ginapse", "ginapse.db")
 	}
 	if dir := filepath.Dir(dbPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, nil, fmt.Errorf("db dir: %w", err)
+			return nil, nil, nil, fmt.Errorf("db dir: %w", err)
 		}
 	}
 
 	st, err := storepkg.Open(dbPath, storepkg.SchemaSQL)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open db: %w", err)
+		return nil, nil, nil, fmt.Errorf("open db: %w", err)
 	}
 
 	// Prod-only schema extension (Fase 4): session_ext table + the repaired
 	// archivable_observations view / pinned & saliency columns. Fixture-mode
 	// never runs this, keeping the parity harness byte-identical to TS.
 	if err := st.EnsureProdSchema(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if err := st.EnsureSessionExt(); err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 
 	// Vectors: SQLite table inside the main DB by default (Fase 2, with
@@ -152,13 +183,13 @@ func buildProdCore() (*core.GinapseCore, *schedpkg.AsyncScheduler, error) {
 	if vecPath := os.Getenv("GINAPSE_VECTORS"); vecPath != "" {
 		fs, err := vectorpkg.OpenFile(vecPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open vectors (legacy file): %w", err)
+			return nil, nil, nil, fmt.Errorf("open vectors (legacy file): %w", err)
 		}
 		vectors = fs
 	} else {
 		sv, err := vectorpkg.OpenSQLite(dbPath)
 		if err != nil {
-			return nil, nil, fmt.Errorf("open vectors (sqlite): %w", err)
+			return nil, nil, nil, fmt.Errorf("open vectors (sqlite): %w", err)
 		}
 		// One-time import from the legacy file if the table is empty.
 		if sv.Len() == 0 {
@@ -174,15 +205,18 @@ func buildProdCore() (*core.GinapseCore, *schedpkg.AsyncScheduler, error) {
 
 	embedder, err := pickEmbedder()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	asched := schedpkg.NewAsync()
-	return core.NewGinapseCore(st, vectors, embedder, asched), asched, nil
+	// Working memory: TS local.ts injects InMemoryWorkingMemory as the 5th
+	// constructor arg; prod wiring mirrors that (fixture mode passes none).
+	wm := workingmem.New()
+	return core.NewGinapseCore(st, vectors, embedder, asched, wm), st, asched, nil
 }
 
 // runProdMCP — stdio MCP over the production wiring.
 func runProdMCP() error {
-	c, asched, err := buildProdCore()
+	c, _, asched, err := buildProdCore()
 	if err != nil {
 		return err
 	}
@@ -198,7 +232,7 @@ func runServe() error {
 	if os.Getenv("GINAPSE_FIXTURE") == "1" {
 		return fmt.Errorf("serve: fixture mode is mcp-stdio only (parity harness)")
 	}
-	c, asched, err := buildProdCore()
+	c, _, asched, err := buildProdCore()
 	if err != nil {
 		return err
 	}

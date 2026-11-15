@@ -230,6 +230,16 @@ func TestSuggestTopicKeyRoute(t *testing.T) {
 	}
 }
 
+// POST /api/compact — Go extension: nil (JSON null) when below threshold.
+func TestCompactExtensionRoute(t *testing.T) {
+	c := newServer(t)
+	// Below threshold → null (TS maybeCompact returns null too).
+	res, body := do(t, c, "", "", "POST", "/api/compact", `{"project":"empty-proj"}`)
+	if res.StatusCode != http.StatusOK || body != "null" {
+		t.Fatalf("below-threshold must be null: %d %s", res.StatusCode, body)
+	}
+}
+
 func TestDecayExtensionRoute(t *testing.T) {
 	c := newServer(t)
 	res, body := do(t, c, "", "", "POST", "/api/decay", "")

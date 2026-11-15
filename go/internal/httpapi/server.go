@@ -373,6 +373,17 @@ func handleRest(w http.ResponseWriter, r *http.Request, c *core.GinapseCore) {
 	case r.Method == http.MethodPost && path == "suggest-topic-key":
 		call("mem_suggest_topic_key", body)
 
+	// POST /api/compact — Go extension (same class as decay/keep-alive):
+	// runs the compaction pipeline for a project. TS never exposes a
+	// caller for ProjectCompaction; scripts use this or the CLI.
+	case r.Method == http.MethodPost && path == "compact":
+		res, err := c.MaybeCompactProject(str(body, "project"), compactionOptsFrom(body))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+			return
+		}
+		writeJSONAny(w, http.StatusOK, res)
+
 	// GET /api/stats?project=
 	case r.Method == http.MethodGet && path == "stats":
 		res, err := c.MemStats(strPtr(r.URL.Query().Get("project")))
@@ -412,6 +423,18 @@ func handleRest(w http.ResponseWriter, r *http.Request, c *core.GinapseCore) {
 func sessionsEndRe(path string) bool {
 	p := strings.Split(path, "/")
 	return len(p) == 3 && p[0] == "sessions" && p[2] == "end" && p[1] != ""
+}
+
+// compactionOptsFrom — CompactionOptions from a REST body (threshold only
+// for now; age_days/max_archive keep their defaults).
+func compactionOptsFrom(body map[string]any) core.CompactionOptions {
+	opts := core.CompactionOptions{}
+	if v, ok := body["threshold"]; ok {
+		if f, ok := v.(float64); ok {
+			opts.Threshold = &[]int64{int64(f)}[0]
+		}
+	}
+	return opts
 }
 
 func strPtr(s string) *string {

@@ -49,6 +49,9 @@ type IWorkingMemory interface {
 	Flush(sessionID string) FlushResult
 	Clear(sessionID string)
 	TTL() int64
+	// Close — Go extension: stop the background sweeper goroutine (TS
+	// relies on GC; Go must not leak the 5-minute ticker per instance).
+	Close()
 }
 
 type kvEntry struct {

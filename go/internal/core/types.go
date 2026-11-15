@@ -353,3 +353,71 @@ var TopicFamilies = map[ObsType]string{
 	"discovery":    "discovery",
 	"learning":     "learning",
 }
+
+// ─────────────────────────────────────────────
+// Sync — src/core/types.ts (Fase 5: sync push/pull entre nodos)
+// ─────────────────────────────────────────────
+
+// VectorSyncStrategy — TS "re-embed" | "skip" | "shared-model".
+type VectorSyncStrategy string
+
+const (
+	VectorSyncReEmbed     VectorSyncStrategy = "re-embed"
+	VectorSyncSkip        VectorSyncStrategy = "skip"
+	VectorSyncSharedModel VectorSyncStrategy = "shared-model"
+)
+
+// SyncManifest — what a node has (TS SyncManifest).
+type SyncManifest struct {
+	NodeID     string `json:"node_id"`
+	LastSyncAt int64  `json:"last_sync_at"`
+	ObsCount   int64  `json:"obs_count"`
+	Checksum   string `json:"checksum"`
+}
+
+// DecayStateEntry — TS DecayStateEntry.
+type DecayStateEntry struct {
+	ObsID        string  `json:"obs_id"`
+	Strength     float64 `json:"strength"`
+	AccessCount  int64   `json:"access_count"`
+	LastAccessed int64   `json:"last_accessed"`
+}
+
+// VectorSyncEntry — TS VectorSyncEntry (embeddings portable solo con
+// shared-model; re-embed los deja vacíos y el receptor re-embedea).
+type VectorSyncEntry struct {
+	ObsID      string       `json:"obs_id"`
+	Embeddings EmbeddingMap `json:"embeddings"`
+	Embedder   string       `json:"embedder"`
+}
+
+// ConflictEntry — TS ConflictEntry.
+type ConflictEntry struct {
+	LocalID  string `json:"local_id"`
+	RemoteID string `json:"remote_id"`
+	Reason   string `json:"reason"`
+}
+
+// SyncChunk — the wire format between nodes (TS SyncChunk).
+type SyncChunk struct {
+	Manifest     SyncManifest       `json:"manifest"`
+	Observations []Observation      `json:"observations"`
+	Relations    []Relation         `json:"relations"`
+	DecayState   []DecayStateEntry  `json:"decay_state"`
+	Vectors      []VectorSyncEntry  `json:"vectors"`
+	Strategy     VectorSyncStrategy `json:"strategy"`
+}
+
+// SyncResult — TS SyncResult.
+type SyncResult struct {
+	Imported  int64           `json:"imported"`
+	Skipped   int64           `json:"skipped"`
+	Conflicts []ConflictEntry `json:"conflicts"`
+}
+
+// ConflictResolution — TS ConflictResolution (interfaces.ts).
+type ConflictResolution struct {
+	Winner string       `json:"winner"` // "local" | "remote" | "merge"
+	Reason string       `json:"reason"`
+	Merged *Observation `json:"merged,omitempty"`
+}

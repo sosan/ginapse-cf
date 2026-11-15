@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"ginapse-go/internal/workingmem"
 )
 
 const ROLLING_WINDOW_MS = 60 * 60 * 1000 // 1 hour dedup window
@@ -33,11 +35,21 @@ type GinapseCore struct {
 	graphRetriever *GraphRetriever
 	compaction     *ProjectCompaction
 
+	workingMemory  WorkingMemoryPort
 	intentAnalyzer IntentAnalyzer
 }
 
-func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler Scheduler) *GinapseCore {
-	return &GinapseCore{
+// WorkingMemoryPort — TS IWorkingMemory (working-memory.ts), aliased from
+// the workingmem implementation package to mirror the TS interface
+// placement in core. Like TS, the core holds it but the tool surface never
+// calls it — session-scoped KV wired for Fase 5+ consumers.
+type WorkingMemoryPort = workingmem.IWorkingMemory
+
+// NewGinapseCore — TS constructor takes an optional IWorkingMemory as 5th
+// parameter; the variadic mirrors that (nil → none, fixture mode passes
+// nothing).
+func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler Scheduler, workingMemory ...WorkingMemoryPort) *GinapseCore {
+	c := &GinapseCore{
 		store:          store,
 		vectors:        vectors,
 		embedder:       embedder,
@@ -48,6 +60,31 @@ func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler S
 		compaction:     NewProjectCompaction(store, vectors, embedder),
 		intentAnalyzer: IntentAnalyzer{},
 	}
+	if len(workingMemory) > 0 {
+		c.workingMemory = workingMemory[0]
+	}
+	return c
+}
+
+// WorkingMemory — the injected working memory (nil if none).
+func (c *GinapseCore) WorkingMemory() WorkingMemoryPort { return c.workingMemory }
+
+// Store/Vectors/Embedder — accessors for the Fase 5 CLI (sync builds its
+// Syncable over the same prod wiring).
+func (c *GinapseCore) Store() Store       { return c.store }
+func (c *GinapseCore) Vectors() Vectors   { return c.vectors }
+func (c *GinapseCore) Embedder() Embedder { return c.embedder }
+
+// MaybeCompactProject — CLI/REST entry to the compaction pipeline (TS
+// instantiates ProjectCompaction but never exposes a caller; Go gives it
+// life as a documented extension).
+func (c *GinapseCore) MaybeCompactProject(project string, opts CompactionOptions) (*CompactionResult, error) {
+	return c.compaction.MaybeCompact(project, opts)
+}
+
+// CompactProject — forced compaction, ignoring the threshold.
+func (c *GinapseCore) CompactProject(project string, opts CompactionOptions) (CompactionResult, error) {
+	return c.compaction.CompactProject(project, opts)
 }
 
 // scoreResultItem — the shared search-item carrier.

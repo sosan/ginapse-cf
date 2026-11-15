@@ -37,6 +37,36 @@ make test
 make lint           # golangci-lint run (requiere golangci-lint en PATH)
 ```
 
+### Subcomandos (Fase 5)
+
+```bash
+ginapse mcp                            # MCP stdio (default)
+ginapse serve                          # HTTP REST + MCP-over-SSE
+ginapse search "query" [--project p] [--limit n] [--detail L1] [--flat]
+ginapse stats [--project p]            # StoreStats como JSON
+ginapse decay                          # RunDecayJob ahora (serve tiene el ticker)
+ginapse doctor <project>               # informe de salud del proyecto
+ginapse compact <project> [--threshold n]  # pipeline de compactación (extensión Go)
+ginapse sync [sync|push|pull|status]   # sync bidireccional con un peer cloud
+ginapse version
+```
+
+Los subcomandos imprimen JS-JSON en stdout (el mismo writer que la
+superficie MCP), así que son pipeables. `sync` es el port de
+`src/sync/cli.ts`: `ENGRAM_CLOUD_URL` + `GINAPSE_TOKEN`, y `JSONVEC_URL`
+selecciona la estrategia de vectores igual que TS (`shared-model` si está,
+`re-embed` si no). El chunk `SyncChunk` es byte-compatible con los nodos
+TS congelados (`node_id`/`obs_count`/`checksum` en `sync_manifest`).
+
+Desviación documentada: el `node_id` se genera una vez y se persiste
+(fila marcadora en `sync_manifest`); TS lo regenera en cada ejecución,
+con lo que su `last_sync_at` siempre perdía (re-export completo en cada
+push). El formato de intercambio no cambia.
+
+`POST /api/compact` (extensión Go, como decay/keep-alive) ejecuta
+`maybeCompact` por REST — TS nunca expuso un caller para
+`ProjectCompaction`.
+
 ## Embeddings
 
 Sin servidores externos. `GINAPSE_EMBEDDER` selecciona el backend:

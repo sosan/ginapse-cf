@@ -214,6 +214,22 @@ func TestKeepAliveExtensionRoute(t *testing.T) {
 	}
 }
 
+// POST /api/suggest-topic-key — {topic_key} (hono/rest.ts:125).
+func TestSuggestTopicKeyRoute(t *testing.T) {
+	c := newServer(t)
+	res, body := do(t, c, "", "", "POST", "/api/suggest-topic-key",
+		`{"type":"learning","title":"Redis eviction policy"}`)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status %d body %s", res.StatusCode, body)
+	}
+	var out struct {
+		TopicKey string `json:"topic_key"`
+	}
+	if err := json.Unmarshal([]byte(body), &out); err != nil || out.TopicKey == "" {
+		t.Fatalf("body %s err %v", body, err)
+	}
+}
+
 func TestDecayExtensionRoute(t *testing.T) {
 	c := newServer(t)
 	res, body := do(t, c, "", "", "POST", "/api/decay", "")

@@ -368,6 +368,11 @@ func handleRest(w http.ResponseWriter, r *http.Request, c *core.GinapseCore) {
 	case r.Method == http.MethodPost && path == "compare":
 		call("mem_compare", body)
 
+	// POST /api/suggest-topic-key — {topic_key} (hono/rest.ts:125; the
+	// dispatch already returns the exact TS shape).
+	case r.Method == http.MethodPost && path == "suggest-topic-key":
+		call("mem_suggest_topic_key", body)
+
 	// GET /api/stats?project=
 	case r.Method == http.MethodGet && path == "stats":
 		res, err := c.MemStats(strPtr(r.URL.Query().Get("project")))

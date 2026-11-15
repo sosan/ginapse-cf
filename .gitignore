@@ -30,3 +30,4 @@ tests/parity/.debug/
 # session logs / backups
 2026-*caveatcaveat*.txt
 *.bak
+go/ginapse

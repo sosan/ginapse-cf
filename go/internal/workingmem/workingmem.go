@@ -70,10 +70,14 @@ type WorkingMemory struct {
 	ttl      int64
 	// clock — injectable for tests; time.Now().UnixMilli() by default.
 	clock func() int64
+	// stop — sweeper shutdown; Close closes it exactly once.
+	stop     chan struct{}
+	stopOnce sync.Once
 }
 
 // New — InMemoryWorkingMemory constructor. Starts the 5-minute sweeper
-// goroutine like the TS setInterval.
+// goroutine like the TS setInterval; Close() stops it (no goroutine leak
+// per construction, unlike a bare `for range t.C`).
 func New(ttlMs ...int64) *WorkingMemory {
 	ttl := int64(DefaultTTL)
 	if len(ttlMs) > 0 {
@@ -83,15 +87,27 @@ func New(ttlMs ...int64) *WorkingMemory {
 		sessions: map[string]*sessionData{},
 		ttl:      ttl,
 		clock:    func() int64 { return time.Now().UnixMilli() },
+		stop:     make(chan struct{}),
 	}
 	go func() {
 		t := time.NewTicker(5 * time.Minute)
-		for range t.C {
-			m.cleanup()
+		defer t.Stop()
+		for {
+			select {
+			case <-t.C:
+				m.cleanup()
+			case <-m.stop:
+				return
+			}
 		}
 	}()
 	return m
 }
+
+// Close — stop the background sweeper goroutine. Safe to call multiple
+// times; the working memory itself stays usable afterwards (sweeping just
+// no longer happens automatically).
+func (m *WorkingMemory) Close() { m.stopOnce.Do(func() { close(m.stop) }) }
 
 func (m *WorkingMemory) now() int64 { return m.clock() }
 

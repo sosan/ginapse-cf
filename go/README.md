@@ -155,6 +155,28 @@ una extensión de schema **solo en prod**:
   500, 404, roundtrip save/search (forma Episode), keep-alive, decay,
   preflight CORS.
 
+## Hardening (auditoría adicional)
+
+- **Containment de panics** — en TS un throw no controlado es per-request;
+  en Go un panic mata el proceso. Tres contenedores:
+  - `sched.AsyncScheduler.Schedule` — panic en una tarea de fondo
+    (embed/consolidación) se recupera y loguea con stack a stderr.
+  - `httpapi.cors` (wrapper de todo el mux) — panic en cualquier handler
+    REST/SSE responde un envelope 500 `{error: {code: "internal", ...}}`.
+  - `mcp.handleCall` — panic en un método del core se convierte en tool
+    error (`Error: internal panic in <tool>: …`), igual que un throw TS
+    que llega como `String(err)` al wire.
+- **`workingmem.Close()`** — el sweeper de 5 min era un ticker sin stop
+  (una goroutine fugada por cada `New()`); ahora hay canal de stop con
+  `sync.Once` y tests de no-fuga (`runtime.NumGoroutine`).
+- **Thread-safety de `FastEmbed`** — el scheduler async lanza `Embed`/
+  `EmbedQuery` desde goroutines concurrentes (varios `mem_save` en
+  vuelo); las llamadas ONNX se serializan con mutex (~50ms/embed en
+  caliente, coste despreciable frente a un segfault en la sesión ONNX).
+- El vector store ya era thread-safe (`SQLiteVec.mu`); `store.Open` usa
+  `MaxOpenConns(1)` + WAL, por lo que SQLite nunca ve escritores
+  concurrentes.
+
 ## Contrato de paridad
 
 La suite que valida este binario contra la referencia TypeScript vive en

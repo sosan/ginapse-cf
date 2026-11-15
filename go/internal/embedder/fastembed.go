@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	fe "github.com/anush008/fastembed-go"
 
@@ -50,6 +51,11 @@ var feModelFiles = map[string]string{
 
 type FastEmbed struct {
 	emb *fe.FlagEmbedding
+	// mu — serializes ONNX calls. The AsyncScheduler runs Embed/EmbedQuery
+	// from concurrent goroutines (multiple mem_save in flight), and the
+	// fastembed-go session must not be hit concurrently. ~50ms per embed
+	// warm, so the serialization cost is negligible next to correctness.
+	mu sync.Mutex
 }
 
 // NewFastEmbed prepares the ONNX runtime lib and model files, then loads the
@@ -79,10 +85,12 @@ func boolPtr(b bool) *bool { return &b }
 func (f *FastEmbed) ModelID() string { return feModelID }
 func (f *FastEmbed) Dims() int64     { return feDims }
 
-// Embed — one batched ONNX call for all four palace levels.
+// Embed — one batched ONNX call for all four palace levels (serialized; see mu).
 func (f *FastEmbed) Embed(obs *core.Observation) (core.EmbeddingMap, error) {
 	text := obs.Title + "\n" + obs.Content
 	room := core.BuildRoom(core.ObsType(obs.Type))
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	vecs, err := f.emb.Embed([]string{text, obs.Title, room, text}, feMaxBatchSize)
 	if err != nil {
 		return core.EmbeddingMap{}, err
@@ -95,8 +103,11 @@ func (f *FastEmbed) Embed(obs *core.Observation) (core.EmbeddingMap, error) {
 	}, nil
 }
 
-// EmbedQuery — BGE retrieval convention: queries get the "query: " prefix.
+// EmbedQuery — BGE retrieval convention: queries get the "query: " prefix
+// (serialized; see mu).
 func (f *FastEmbed) EmbedQuery(text string, _ map[string]any) ([]float64, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	v, err := f.emb.QueryEmbed(text)
 	if err != nil {
 		return nil, err

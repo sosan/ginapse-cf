@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
+	"runtime/debug"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -45,9 +47,21 @@ func mustMarshalSchema(s schema) []byte {
 	return b
 }
 
-// handleCall — CallToolRequest handler: unknown tool → error, zod-style
+// handleCall — CallToolResult handler: unknown tool → error, zod-style
 // validation, dispatch, JS-shaped JSON output.
-func handleCall(ctx context.Context, c *core.GinapseCore, name string, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+//
+// A panic inside a core method is contained here as a tool error string
+// (matching the TS behavior where a throw becomes String(err) on the wire)
+// instead of killing the process through the SDK callback.
+func handleCall(ctx context.Context, c *core.GinapseCore, name string, req *mcp.CallToolRequest) (result *mcp.CallToolResult, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "[ginapse/mcp] panic in %s: %v\n%s", name, r, debug.Stack())
+			result = errorResult(fmt.Sprintf("Error: internal panic in %s: %v", name, r))
+			err = nil
+		}
+	}()
+
 	args := map[string]any{}
 	if len(req.Params.Arguments) > 0 {
 		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
@@ -64,14 +78,14 @@ func handleCall(ctx context.Context, c *core.GinapseCore, name string, req *mcp.
 		return errorResult(zerr), nil
 	}
 
-	result, err := Dispatch(c, name, parsed)
-	if err != nil {
-		return errorResult(err.Error()), nil // String(err) window preserved
+	out, derr := Dispatch(c, name, parsed)
+	if derr != nil {
+		return errorResult(derr.Error()), nil // String(err) window preserved
 	}
 
-	text, err := toolText(result)
-	if err != nil {
-		return errorResult(fmt.Sprintf("Error: Failed to serialize tool result: %v", err)), nil
+	text, terr := toolText(out)
+	if terr != nil {
+		return errorResult(fmt.Sprintf("Error: Failed to serialize tool result: %v", terr)), nil
 	}
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},

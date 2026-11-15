@@ -243,3 +243,25 @@ func TestCORSPreflight(t *testing.T) {
 		t.Fatalf("cors headers: %v", rec.Header())
 	}
 }
+
+// A panic inside a handler must become a 500 error envelope, not a crashed
+// process (TS parity: an uncaught throw is per-request).
+func TestCorsRecoversPanic(t *testing.T) {
+	h := cors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		panic("kaboom")
+	}))
+	req := httptest.NewRequest(http.MethodGet, "/api/stats", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d", rec.Code)
+	}
+	var env map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+		t.Fatalf("not JSON: %s", rec.Body.String())
+	}
+	e, ok := env["error"].(map[string]any)
+	if !ok || e["code"] != "internal" {
+		t.Fatalf("envelope: %v", env)
+	}
+}

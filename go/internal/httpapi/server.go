@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -163,6 +164,16 @@ func Start(c *core.GinapseCore, cfg Config, sched scheduler) error {
 
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Panic containment: an unexpected panic in any handler (REST, SSE,
+		// MCP SDK) answers a 500 error envelope instead of crashing the
+		// whole server process (TS: an uncaught throw is per-request too).
+		// If headers were already streamed, the write is a no-op.
+		defer func() {
+			if rec := recover(); rec != nil {
+				fmt.Fprintf(os.Stderr, "[ginapse/http] panic recovered: %v\n%s", rec, debug.Stack())
+				(&authError{"internal", fmt.Sprintf("internal error: %v", rec), http.StatusInternalServerError}).write(w)
+			}
+		}()
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Session-Id, X-Mcp-Session-Id")

@@ -335,7 +335,7 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 	defer rows.Close()
 	out := []core.SearchResult{}
 	for rows.Next() {
-		r, err := scanSearchRow(rows.Scan)
+		r, err := scanSearchRow(rows)
 		if err != nil {
 			return nil, mapFTSError(err)
 		}
@@ -348,39 +348,29 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 }
 
 // scanSearchRow scans one `o.* + excerpt + rank` row (shared by Search and
-// searchAll).
-func scanSearchRow(scan func(dest ...any) error) (core.SearchResult, error) {
-	var o core.Observation
-	var excerpt string
-	var rank float64
-	// o.* has 25 columns + 2 extras
-	var verbatim, topicKey, room, agent, promptCtx, supersededBy sql.NullString
-	var archivedAt, lastSeenAt, deletedAt sql.NullInt64
-	if err := scan(&o.ID, &o.Title, &o.Type, &o.Content, &verbatim, &topicKey, &o.Scope,
-		&o.Project, &room, &o.SessionID, &agent, &promptCtx, &o.Privacy, &o.ContentHash,
-		&o.Strength, &o.AccessCount, &o.LastAccessed, &archivedAt, &supersededBy,
-		&o.DuplicateCnt, &o.RevisionCnt, &lastSeenAt, &deletedAt, &o.CreatedAt, &o.UpdatedAt,
-		&excerpt, &rank); err != nil {
+// searchAll). Column-aware like obsScanner: o.* grows in prod (pinned,
+// saliency) and unknown columns land in scratch slots.
+func scanSearchRow(rows *sql.Rows) (core.SearchResult, error) {
+	cols, err := rows.Columns()
+	if err != nil {
 		return core.SearchResult{}, err
 	}
-	o.Verbatim = nullStr(verbatim)
-	o.TopicKey = nullStr(topicKey)
-	o.Room = nullStr(room)
-	o.Agent = nullStr(agent)
-	o.PromptContext = nullStr(promptCtx)
-	o.SupersededBy = nullStr(supersededBy)
-	if archivedAt.Valid {
-		v := archivedAt.Int64
-		o.ArchivedAt = &v
+	var sc obsScanner
+	excerpt := ""
+	rank := 0.0
+	dest := sc.dest(cols)
+	for i, c := range cols {
+		switch c {
+		case "_excerpt":
+			dest[i] = &excerpt
+		case "_rank":
+			dest[i] = &rank
+		}
 	}
-	if lastSeenAt.Valid {
-		v := lastSeenAt.Int64
-		o.LastSeenAt = &v
+	if err := rows.Scan(dest...); err != nil {
+		return core.SearchResult{}, err
 	}
-	if deletedAt.Valid {
-		v := deletedAt.Int64
-		o.DeletedAt = &v
-	}
+	o := sc.finalize()
 	return core.SearchResult{
 		Obs:     o,
 		Score:   1 / (1 + absF(rank)),
@@ -416,7 +406,7 @@ func (s *Store) searchAll(opts core.SearchOpts) ([]core.SearchResult, error) {
 	defer rows.Close()
 	out := []core.SearchResult{}
 	for rows.Next() {
-		r, err := scanSearchRow(rows.Scan)
+		r, err := scanSearchRow(rows)
 		if err != nil {
 			return nil, err
 		}

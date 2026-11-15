@@ -138,6 +138,23 @@ una extensión de schema **solo en prod**:
 - Diferido a Fase 5+: `mem_enrich` (GraphEnrichmentPipeline 345 líneas +
   topology 557) — se decide su alcance junto con la CLI.
 
+## Robustez del runtime
+
+- **Scheduler asíncrono** (`internal/sched.AsyncScheduler`) — embeds y
+  consolidaciones corren fire-and-forget en goroutines (paridad con el
+  `AsyncScheduler` de TS local; errores a stderr). `buildProdCore` lo devuelve
+  para que `mcp`/`serve` hagan **drain** al salir.
+- **Graceful shutdown** — `serve` atrapa SIGINT/SIGTERM: shutdown HTTP
+  (budget 10s, `WriteTimeout` en 0 por las streams SSE, `ReadHeaderTimeout`
+  10s), cierre del ticker de decay, drain del scheduler.
+- **Decay automático opcional** — `GINAPSE_DECAY_INTERVAL` (ej. `24h`) lanza
+  un ticker que ejecuta `RunDecayJob` y loguea `updated/archived/skipped`
+  (equivalente del cron del Worker en TS). Unset → solo `POST /api/decay`.
+- **`internal/httpapi` con tests httptest** — auth 401 + envelope, token
+  incorrecto, comparación constant-time, dev-mode abierto, body malformado →
+  500, 404, roundtrip save/search (forma Episode), keep-alive, decay,
+  preflight CORS.
+
 ## Contrato de paridad
 
 La suite que valida este binario contra la referencia TypeScript vive en

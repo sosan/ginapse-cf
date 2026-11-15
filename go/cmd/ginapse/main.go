@@ -25,23 +25,19 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	core "ginapse-go/internal/core"
 	embedderpkg "ginapse-go/internal/embedder"
 	"ginapse-go/internal/httpapi"
 	mcpserver "ginapse-go/internal/mcp"
+	schedpkg "ginapse-go/internal/sched"
 	storepkg "ginapse-go/internal/store"
 	stubpkg "ginapse-go/internal/stub"
 	vectorpkg "ginapse-go/internal/vector"
 )
 
 const version = "0.1.0"
-
-// inlineScheduler — task execution is synchronous (observable equivalent of
-// the TS AsyncScheduler given the runner's quietMs flushing between cases).
-type inlineScheduler struct{}
-
-func (inlineScheduler) Schedule(fn func() error) { _ = fn() }
 
 // pickEmbedder — GINAPSE_EMBEDDER selects the backend:
 //
@@ -117,35 +113,37 @@ func runFixtureMCP() error {
 }
 
 // runProdMCP — local production wiring (DB at $GINAPSE_DB or ~/.ginapse).
-// Returns the assembled core so `serve` reuses the same wiring.
-func buildProdCore() (*core.GinapseCore, error) {
+// Returns the core + the async scheduler so callers can drain on exit.
+// Tasks run fire-and-forget in goroutines (TS AsyncScheduler parity);
+// fixture-mode keeps its own inline stub scheduler.
+func buildProdCore() (*core.GinapseCore, *schedpkg.AsyncScheduler, error) {
 	dbPath := os.Getenv("GINAPSE_DB")
 	if dbPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, fmt.Errorf("home dir: %w", err)
+			return nil, nil, fmt.Errorf("home dir: %w", err)
 		}
 		dbPath = filepath.Join(home, ".ginapse", "ginapse.db")
 	}
 	if dir := filepath.Dir(dbPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, fmt.Errorf("db dir: %w", err)
+			return nil, nil, fmt.Errorf("db dir: %w", err)
 		}
 	}
 
 	st, err := storepkg.Open(dbPath, storepkg.SchemaSQL)
 	if err != nil {
-		return nil, fmt.Errorf("open db: %w", err)
+		return nil, nil, fmt.Errorf("open db: %w", err)
 	}
 
 	// Prod-only schema extension (Fase 4): session_ext table + the repaired
 	// archivable_observations view / pinned & saliency columns. Fixture-mode
 	// never runs this, keeping the parity harness byte-identical to TS.
 	if err := st.EnsureProdSchema(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := st.EnsureSessionExt(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Vectors: SQLite table inside the main DB by default (Fase 2, with
@@ -154,13 +152,13 @@ func buildProdCore() (*core.GinapseCore, error) {
 	if vecPath := os.Getenv("GINAPSE_VECTORS"); vecPath != "" {
 		fs, err := vectorpkg.OpenFile(vecPath)
 		if err != nil {
-			return nil, fmt.Errorf("open vectors (legacy file): %w", err)
+			return nil, nil, fmt.Errorf("open vectors (legacy file): %w", err)
 		}
 		vectors = fs
 	} else {
 		sv, err := vectorpkg.OpenSQLite(dbPath)
 		if err != nil {
-			return nil, fmt.Errorf("open vectors (sqlite): %w", err)
+			return nil, nil, fmt.Errorf("open vectors (sqlite): %w", err)
 		}
 		// One-time import from the legacy file if the table is empty.
 		if sv.Len() == 0 {
@@ -176,18 +174,20 @@ func buildProdCore() (*core.GinapseCore, error) {
 
 	embedder, err := pickEmbedder()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return core.NewGinapseCore(st, vectors, embedder, inlineScheduler{}), nil
+	asched := schedpkg.NewAsync()
+	return core.NewGinapseCore(st, vectors, embedder, asched), asched, nil
 }
 
 // runProdMCP — stdio MCP over the production wiring.
 func runProdMCP() error {
-	c, err := buildProdCore()
+	c, asched, err := buildProdCore()
 	if err != nil {
 		return err
 	}
 	srv := mcpserver.NewServer(c)
+	defer asched.Wait() // drain pending embeds/consolidations on stdio close
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }
 
@@ -198,7 +198,7 @@ func runServe() error {
 	if os.Getenv("GINAPSE_FIXTURE") == "1" {
 		return fmt.Errorf("serve: fixture mode is mcp-stdio only (parity harness)")
 	}
-	c, err := buildProdCore()
+	c, asched, err := buildProdCore()
 	if err != nil {
 		return err
 	}
@@ -212,5 +212,10 @@ func runServe() error {
 			port = n
 		}
 	}
-	return httpapi.Start(c, httpapi.Config{Port: port, Token: os.Getenv("GINAPSE_TOKEN")})
+	decay, _ := time.ParseDuration(os.Getenv("GINAPSE_DECAY_INTERVAL"))
+	return httpapi.Start(c, httpapi.Config{
+		Port:          port,
+		Token:         os.Getenv("GINAPSE_TOKEN"),
+		DecayInterval: decay,
+	}, asched)
 }

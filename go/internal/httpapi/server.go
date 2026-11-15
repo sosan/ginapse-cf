@@ -16,15 +16,19 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -33,16 +37,33 @@ import (
 	mcpserver "ginapse-go/internal/mcp"
 )
 
+// scheduler — drain interface (satisfied by *sched.AsyncScheduler; kept
+// local to avoid importing sched here).
+type scheduler interface {
+	Wait()
+}
+
 type Config struct {
 	Port  int
 	Token string // GINAPSE_TOKEN; empty → dev mode, /api/* unauthenticated
+	// DecayInterval — optional background decay job (Go extension; TS runs
+	// runDecayJob via the Worker cron trigger). "24h"/"6h"/"30m"…; unset →
+	// no automatic decay (the REST POST /api/decay stays available).
+	DecayInterval time.Duration
+	// ShutdownTimeout — graceful drain budget. Default 10s.
+	ShutdownTimeout time.Duration
 }
 
 // DefaultPort — TS original: 7437.
 const DefaultPort = 7437
 
-// Start blocks serving HTTP until the listener fails.
-func Start(c *core.GinapseCore, cfg Config) error {
+// Start runs the HTTP server until SIGINT/SIGTERM. On signal: stop the
+// decay ticker → graceful server shutdown → scheduler drain.
+func Start(c *core.GinapseCore, cfg Config, sched scheduler) error {
+	if cfg.ShutdownTimeout <= 0 {
+		cfg.ShutdownTimeout = 10 * time.Second
+	}
+
 	// Each SSE session gets its own MCP server instance (TS: createMcpServer
 	// inside the /mcp GET handler).
 	sse := mcpsdk.NewSSEHandler(func(*http.Request) *mcpsdk.Server {
@@ -71,11 +92,69 @@ func Start(c *core.GinapseCore, cfg Config) error {
 		handleRest(w, r, c)
 	})
 
-	addr := ":" + strconv.Itoa(cfg.Port)
-	fmt.Fprintln(os.Stderr, "[ginapse] HTTP server listening on http://localhost"+addr)
-	fmt.Fprintln(os.Stderr, "[ginapse] MCP endpoint: http://localhost"+addr+"/mcp")
-	fmt.Fprintln(os.Stderr, "[ginapse] REST API:     http://localhost"+addr+"/api/")
-	return http.ListenAndServe(addr, cors(mux))
+	// SSE: WriteTimeout must stay 0 (long-lived streams); body-read budgets
+	// via ReadHeaderTimeout/IdleTimeout.
+	srv := &http.Server{
+		Addr:              ":" + strconv.Itoa(cfg.Port),
+		Handler:           cors(mux),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	// Optional background decay job (TS: Worker cron trigger equivalent).
+	var decayStop chan struct{}
+	if cfg.DecayInterval > 0 {
+		decayStop = make(chan struct{})
+		go func() {
+			t := time.NewTicker(cfg.DecayInterval)
+			defer t.Stop()
+			for {
+				select {
+				case <-t.C:
+					res, err := c.RunDecayJob()
+					if err != nil {
+						fmt.Fprintln(os.Stderr, "[ginapse/decay]", err)
+						continue
+					}
+					fmt.Fprintf(os.Stderr, "[ginapse/decay] updated=%d archived=%d skipped=%d\n",
+						res.Updated, res.Archived, res.Skipped)
+				case <-decayStop:
+					return
+				}
+			}
+		}()
+	}
+
+	addr := "http://localhost:" + strconv.Itoa(cfg.Port)
+	fmt.Fprintln(os.Stderr, "[ginapse] HTTP server listening on "+addr)
+	fmt.Fprintln(os.Stderr, "[ginapse] MCP endpoint: "+addr+"/mcp")
+	fmt.Fprintln(os.Stderr, "[ginapse] REST API:     "+addr+"/api/")
+
+	// Graceful shutdown on SIGINT/SIGTERM.
+	sigCtx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+
+	var err error
+	select {
+	case err = <-errCh: // listen failure or non-graceful server error
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+	case <-sigCtx.Done():
+		fmt.Fprintln(os.Stderr, "[ginapse] shutting down…")
+		ctx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+		err = srv.Shutdown(ctx)
+		cancel()
+	}
+	if decayStop != nil {
+		close(decayStop)
+	}
+	if sched != nil {
+		sched.Wait() // drain pending embeds/consolidations
+	}
+	return err
 }
 
 // ─────────────────────────────────────────────

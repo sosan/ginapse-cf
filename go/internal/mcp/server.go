@@ -1,0 +1,100 @@
+// Package mcp — port of src/mcp/server.ts (wire surface).
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"ginapse-go/internal/core"
+)
+
+const serverName = "ginapse"
+const serverVersion = "0.1.0"
+
+// NewServer builds the stdio MCP server with the 29-tool registry.
+func NewServer(c *core.GinapseCore) *mcp.Server {
+	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
+
+	for _, name := range ToolRegistryOrder {
+		n := name
+		s.AddTool(
+			&mcp.Tool{
+				Name:        n,
+				Description: ToolDescriptions[n],
+				InputSchema: json.RawMessage(mustMarshalSchema(schemas[n])),
+			},
+			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				return handleCall(ctx, c, n, req)
+			},
+		)
+	}
+	return s
+}
+
+// StdioTransport — shared transport accessor so cmd doesn't import the SDK.
+func StdioTransport() mcp.Transport { return &mcp.StdioTransport{} }
+
+func mustMarshalSchema(s schema) []byte {
+	b, err := json.Marshal(buildInputSchema(s))
+	if err != nil {
+		panic(err)
+	}
+	return b
+}
+
+// handleCall — CallToolRequest handler: unknown tool → error, zod-style
+// validation, dispatch, JS-shaped JSON output.
+func handleCall(ctx context.Context, c *core.GinapseCore, name string, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	args := map[string]any{}
+	if len(req.Params.Arguments) > 0 {
+		if err := json.Unmarshal(req.Params.Arguments, &args); err != nil {
+			return errorResult(fmt.Sprintf("Error: Invalid JSON arguments: %v", err)), nil
+		}
+	}
+
+	if _, known := schemas[name]; !known {
+		return errorResult("Unknown tool: " + name), nil
+	}
+
+	parsed, zerr, ok := ParseArgs(name, args)
+	if !ok {
+		return errorResult(zerr), nil
+	}
+
+	result, err := Dispatch(c, name, parsed)
+	if err != nil {
+		return errorResult(err.Error()), nil // String(err) window preserved
+	}
+
+	text, err := toolText(result)
+	if err != nil {
+		return errorResult(fmt.Sprintf("Error: Failed to serialize tool result: %v", err)), nil
+	}
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: text}},
+		IsError: false,
+	}, nil
+}
+
+// toolText — successResult: strings pass through; everything else is
+// JSON.stringify(result, null, 2).
+func toolText(result any) (string, error) {
+	if s, ok := result.(string); ok {
+		return s, nil
+	}
+	s, err := JSJSON(result)
+	if err != nil {
+		return "", err
+	}
+	return s, nil
+}
+
+func errorResult(message string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{&mcp.TextContent{Text: "Error: " + message}},
+		IsError: true,
+	}
+}

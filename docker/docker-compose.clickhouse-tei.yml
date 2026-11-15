@@ -1,0 +1,152 @@
+# ─────────────────────────────────────────────────────────────────
+# ginapse-cf — ClickHouse + TEI (no Ollama)
+#
+# TEI replaces Ollama:
+#   - Automatic request batching
+#   - ONNX int8 quantization (~130MB vs ~500MB)
+#   - Multilingual models
+#   - Prometheus metrics at :8080/metrics
+#
+# Two embedding modes (set TEI_AUTO_EMBED):
+#   false (default): app calls TEI, sends vectors to CH
+#   true:            CH calls TEI via UDF (requires 002_tei_udf.sql)
+#
+# Start:
+#   docker compose -f docker/docker-compose.clickhouse-tei.yml up -d
+#
+# Apply migrations:
+#   # Base schema (auto-applied via initdb)
+#   # TEI UDF (required for TEI_AUTO_EMBED=true):
+#   docker compose -f docker/docker-compose.clickhouse-tei.yml \
+#     exec clickhouse clickhouse-client -u ginapse --password changeme \
+#     --multiquery < migrations/002_tei_udf.sql
+# ─────────────────────────────────────────────────────────────────
+
+services:
+  # ── ClickHouse — storage, FTS, vector search ────────────────────
+  clickhouse:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: ginapse-clickhouse
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+    environment:
+      CLICKHOUSE_USER: ginapse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-changeme}
+      CLICKHOUSE_DB: ginapse
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./migrations/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://localhost:8123/ping",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ulimits:
+      nofile: { soft: 262144, hard: 262144 }
+
+  # ── TEI — embeddings server ──────────────────────────────────────
+  # Default model: BAAI/bge-base-en-v1.5 (English, 768 dims, ~130MB)
+  #
+  # For multilingual content, change to:
+  #   --model-id intfloat/multilingual-e5-large  (100 languages, 1024 dims)
+  #   And set TEI_DIMS=1024 in ginapse service below.
+  #   Also update Vectorize/LanceDB/ClickHouse index dims accordingly.
+  #
+  # For longer context (code, long docs):
+  #   --model-id nomic-ai/nomic-embed-text-v1.5  (8192 token ctx, 768 dims)
+
+  tei:
+    image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.5
+    container_name: ginapse-tei
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    command:
+      - --model-id
+      - BAAI/bge-base-en-v1.5
+      - --max-batch-tokens
+      - "16384" # process up to 16k tokens per batch
+      - --max-concurrent-requests
+      - "512"
+      - --auto-truncate # silently truncate inputs > max tokens
+    volumes:
+      - tei-models:/data # cache downloaded models
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:80/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 60s # model download takes time on first start
+    # Uncomment for GPU support (requires nvidia-container-toolkit):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    # image: ghcr.io/huggingface/text-embeddings-inference:1.5  # GPU image
+
+  # ── ginapse-cf ────────────────────────────────────────────────────
+  ginapse:
+    image: node:20-alpine
+    container_name: ginapse-app
+    restart: unless-stopped
+    working_dir: /app
+    ports:
+      - "7437:7437"
+    environment:
+      NODE_ENV: production
+
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_DB: ginapse
+      CLICKHOUSE_USER: ginapse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-changeme}
+
+      TEI_URL: http://tei:80
+      TEI_MODEL: BAAI/bge-base-en-v1.5
+      TEI_DIMS: "768"
+
+      # false: app calls TEI, stores vectors in CH (safe default)
+      # true:  CH calls TEI via UDF — requires 002_tei_udf.sql
+      TEI_AUTO_EMBED: ${TEI_AUTO_EMBED:-false}
+
+      PORT: "7437"
+      # ENGRAM_TOKEN:       ${ENGRAM_TOKEN}
+      # JSONVEC_URL:        http://jsonvec:8080
+    volumes:
+      - .:/app
+      - /app/node_modules
+    command: ["npx", "tsx", "src/entrypoints/clickhouse-tei.ts"]
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      tei:
+        condition: service_healthy
+
+  # ── TEI Prometheus scraper (optional) ────────────────────────────
+  # Uncomment to collect embedding latency and throughput metrics.
+  #
+  # prometheus:
+  #   image: prom/prometheus:latest
+  #   ports:
+  #     - "9090:9090"
+  #   volumes:
+  #     - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml
+
+volumes:
+  clickhouse-data:
+  tei-models: # persists downloaded model weights across restarts
+
+networks:
+  default:
+    name: ginapse-tei-network

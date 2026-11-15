@@ -1,0 +1,16 @@
+# Development environment variables
+# Copy to .dev.vars and fill in values
+
+# Bearer token for public API auth (GINAPSE_TOKEN)
+# Generate with: openssl rand -base64 32
+GINAPSE_TOKEN=dev-token
+
+# HMAC secret for /internal/* routes
+# Set via: wrangler secret put GINAPSE_INTERNAL_HMAC
+# Leave blank to bypass HMAC validation in local dev
+# (required in production)
+GINAPSE_INTERNAL_HMAC=
+
+# Public hostname for Host-header defense-in-depth
+# Used to block accidental public exposure of /internal/* routes
+WRANGLER_PUBLIC_HOST=localhost:8787

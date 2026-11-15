@@ -1,0 +1,61 @@
+name = "ginapse"
+main = "src/entrypoints/worker.ts"
+compatibility_date = "2026-06-30"
+compatibility_flags = ["nodejs_compat"]
+
+# ── D1 — relational + FTS5 ─────────────────────────────────────────
+[[d1_databases]]
+binding       = "DB"
+database_name = "ginapse"
+database_id   = "REPLACE_WITH_YOUR_D1_ID"
+migrations_dir = "migrations"
+
+# ── Vectorize — 4 palace-level indexes ────────────────────────────
+# Setup:
+#   wrangler vectorize create ginapse-root   --dimensions=768 --metric=cosine
+#   wrangler vectorize create ginapse-wing   --dimensions=768 --metric=cosine
+#   wrangler vectorize create ginapse-room   --dimensions=768 --metric=cosine
+#   wrangler vectorize create ginapse-drawer --dimensions=768 --metric=cosine
+
+[[vectorize]]
+binding    = "VEC_ROOT"
+index_name = "ginapse-root"
+
+[[vectorize]]
+binding    = "VEC_WING"
+index_name = "ginapse-wing"
+
+[[vectorize]]
+binding    = "VEC_ROOM"
+index_name = "ginapse-room"
+
+[[vectorize]]
+binding    = "VEC_DRAWER"
+index_name = "ginapse-drawer"
+
+# ── Workers AI ─────────────────────────────────────────────────────
+[ai]
+binding = "AI"
+
+# ── Durable Objects — stateful MCP sessions ───────────────────────
+[[durable_objects.bindings]]
+name       = "MCP_SESSIONS"
+class_name = "McpSession"
+
+[[migrations]]
+tag                  = "v1"
+new_sqlite_classes   = ["McpSession"]
+
+# ── Environment variables ─────────────────────────────────────────
+[vars]
+# Set secrets via wrangler CLI — never commit values here:
+#   wrangler secret put GINAPSE_TOKEN
+#   wrangler secret put JSONVEC_URL   (optional — activates json2vec phase 2/3)
+
+# ── Cron — Ebbinghaus decay job runs daily at 3am UTC ─────────────
+[triggers]
+crons = ["0 3 * * *"]
+
+# ── Dev ───────────────────────────────────────────────────────────
+[dev]
+port = 7437

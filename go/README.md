@@ -1,0 +1,149 @@
+# ginapse-go
+
+Versión Go del servidor de memoria (`ginapse-cf` en TypeScript se **congela** cuando esto alcance paridad).
+
+Estado actual: **Fases 1–4 — paridad 32/32 GREEN** (`pnpm parity check
+--target go` pasa contra `tests/parity/fixtures/expected.json`, bugs de la
+referencia TS incluidos). MCP stdio con los 29 tools registrados. Fase 2
+completa: embeddings semánticos reales **in-process** (FastEmbed/ONNX,
+BGE-small-en-v1.5 384d — sin Ollama ni ningún daemon externo) y vector store
+**HNSW puro Go sobre SQLite** (misma DB que las observaciones, sin fichero
+aparte). Fase 3 completa: `serve` HTTP (REST `/api/*` + MCP SSE `/mcp` +
+`/health`, net/http stdlib, auth por bearer token). Fase 4 completa: ciclo de
+vida — decay Ebbinghaus (`/api/decay`), session keep-alive
+(`/api/sessions/keep-alive`), compaction de proyecto/sesión con extracción de
+memorias, `mem_session_end` en forma objeto (compress) y working memory
+in-memory (`internal/workingmem`). Pendiente: CLI subcomandos + sync
+(Fase 5), eval + release (Fase 6).
+
+## Layout previsto
+
+```
+go/
+├── cmd/ginapse/       # entrypoint del binario (mcp / serve / …)
+├── internal/
+│   ├── core/          # port de src/core/* (IStore, IVectorStore, IEmbedder, IScheduler)
+│   ├── adapters/      # SQLiteStore, HNSW vector store, embedders (ollama/llama.cpp/onnx)
+│   └── mcp/           # 20 tools, mismo wire protocol que src/mcp/*
+└── Makefile           # build / test / lint
+```
+
+## Comandos
+
+```bash
+make build          # go build ./...
+make bin/ginapse    # binario estático (CGO_ENABLED=0)
+make test
+make lint           # golangci-lint run (requiere golangci-lint en PATH)
+```
+
+## Embeddings
+
+Sin servidores externos. `GINAPSE_EMBEDDER` selecciona el backend:
+
+| Valor | Backend | Dims |
+|---|---|---|
+| `fastembed` (default) | ONNX in-process, BGE-small-en-v1.5 (`fastembed-go`) | 384 |
+| `ollama` | HTTP a Ollama local (opt-in, se mantiene por compatibilidad) | 256* |
+| `hash` | proyección hash offline determinista | 256 |
+
+\* el embedder Ollama del port usa proyección hash a 256d salvo round-trip HTTP
+exitoso.
+
+En el primer arranque, fastembed descarga el modelo (~127MB) desde HuggingFace
+a `~/.ginapse/models/`. Requiere `libonnxruntime` (`apt install
+libonnxruntime1.23` en Ubuntu; ruta detectable vía `GINAPSE_ONNX_PATH`). Si el
+runtime o el modelo no están disponibles, degrada automáticamente al embedder
+hash offline con un aviso en stderr — el binario sigue funcional sin red y sin
+dependencias del sistema.
+
+## Vector store (Fase 2)
+
+Los vectores viven **dentro de la misma SQLite DB** que las observaciones
+(tabla `vectors`, blobs float32 por nivel palace: root/wing/room/drawer). El
+índice es **HNSW puro Go** (sin cgo) en memoria, reconstruido al abrir la DB;
+parámetros M=16, M0=32, efConstruction=200. Clave del índice: (nivel, dims) —
+los vectores de 256d heredados y los de 384d de fastembed conviven en índices
+separados (cos entre dims distintas = 0, ya gestionado).
+
+- Recall@10 medido: 1.00 (ef=200) sobre 2000 vectores aleatorios 384d;
+  el ancho de haz de query se auto-ajusta a la dimensión (`efFor`).
+- `GINAPSE_VECTORS=/ruta/vectors.json` fuerza el store legacy JSON (pre-Fase 2).
+- Sin `GINAPSE_VECTORS`, si `~/.ginapse/vectors.json` existe y la tabla SQLite
+  está vacía, se importa automáticamente una vez (migración).
+- Postgres gestionado (p. ej. **tigerdata.com**, pgvector) es opción del modo
+  self-hosted TS (`DATABASE_URL`), no del binario Go — ver `.env.example`.
+
+## `serve` HTTP (Fase 3)
+
+`go/bin/ginapse serve [port]` — puerto: argv > `$PORT` > **7437** (original).
+Port de `src/entrypoints/http-server.ts` + `auth.ts` con `net/http` stdlib:
+
+| Ruta | Auth | Descripción |
+|---|---|---|
+| `GET /health` | ninguna | `{status, observations, ts}` |
+| `GET /mcp` | ninguna | MCP sobre SSE; cada sesión crea su instancia MCP |
+| `POST /mcp?sessionid=N` | ninguna | mensajes de la sesión (el evento `endpoint` del stream indica la URL) |
+| `/api/*` | bearer (`GINAPSE_TOKEN`) | REST: save/search/update/observations/:id (GET+DELETE ?hard=)/timeline/:id/context/:p/related/:id/sessions/*/judge/compare/stats/doctor/:p/project/merge-projects |
+
+- Token vacío = modo dev sin auth (idéntico a TS). Comparación en tiempo
+  constante: SHA-256 de ambos lados + `subtle.ConstantTimeCompare` (port de
+  `timingSafeEqual`).
+- Errores de `/api/*` con envelope `auth.ts`: `{error:{code,message,requestId,ts}}`.
+- Las rutas REST reutilizan el mapeo snake_case→core de `mcp.Dispatch`
+  (mismos campos que los tools MCP; el body REST de TS usa los mismos).
+- Los resultados se serializan con `JSJSON` (NaN→null, 2-space indent) — la
+  misma forma de wire que MCP.
+
+## Ciclo de vida (Fase 4)
+
+Port de `runDecayJob` / `mem_session_keep_alive` / `compaction.ts`, con una
+peculiaridad importante del schema compartido: `001_init.sql` (local y
+fixture) NO tiene las columnas `last_activity`, `compressed_blob`,
+`archived_at` (sessions) ni `pinned`/`saliency` (observations), y la vista
+`archivable_observations` referencia esas columnas — es decir, **el TS local
+tiene estos features latentemente rotos** (`touchSession`, `mem_pin`, decay y
+compaction lanzarían "no such column"). El binario Go los implementa contra
+una extensión de schema **solo en prod**:
+
+- `store.EnsureSessionExt()` — tabla complementaria `session_ext`
+  (`last_activity`, `compressed_blob`, `archived_at` por sesión). Fuera de
+  `SchemaSQL`, así que `make schema-check` y fixture-mode quedan intactos.
+- `store.EnsureProdSchema()` — añade `pinned`/`saliency` a observations
+  (`ALTER ... ADD COLUMN` al final; el scanner de filas es por nombre, así
+  que `SELECT *` sigue funcionando) y recrea la vista rota con su definición
+  original, ya válida.
+- `core.RunDecayJob()` — perfiles `DECAY_PROFILES`, fuerza Ebbinghaus
+  `exp(-días / max(log(acceso+1)·base_stability, 1))`, umbral 0.5 vía
+  `getWeak`, archivado por `archive_threshold`. Las pinned son inmunes (la
+  vista filtra `pinned = 0`, igual que la rama prod de TS).
+- `core.MemSessionKeepAlive` — `expires_at = now + 30min`; sesión desconocida
+  → `null`.
+- `core.Compaction*` (`compaction.go`) — `MemoryExtractor` (regexes de
+  categoría idénticas, incluyendo el fallo fiel: dos líneas "Learning: …"
+  chocan en el índice único `topic_key` como en TS), `CompactProject`
+  (ageDays 30 / maxArchive 100, orden por access_count/created_at),
+  `MaybeCompact` (threshold 1000), `CompactSession` (keepRounds 10, blob →
+  `session_ext`), `saveExtractedMemories` (dedup por hash + reinforce,
+  embeddings inline).
+- `core.MemSessionEndObj` — forma objeto `{session_id, compress?, keepRounds?}`
+  (el dispatch MCP pasa solo la forma string, como TS).
+- `core.MemPin` — columna `pinned` solo existe en prod; en schema local
+  falla como el TS local.
+- REST extensión Go: `POST /api/decay` y `POST /api/sessions/keep-alive`
+  (TS solo las expone vía cron del Worker / RPC hono interno).
+- `internal/workingmem` — `InMemoryWorkingMemory` (KV + contexto de agente +
+  staged saves, TTL 30min, sweep cada 5min), con tests. Igual que en TS, el
+  core no la invoca desde los tools; se cableará en la CLI (Fase 5).
+- Diferido a Fase 5+: `mem_enrich` (GraphEnrichmentPipeline 345 líneas +
+  topology 557) — se decide su alcance junto con la CLI.
+
+## Contrato de paridad
+
+La suite que valida este binario contra la referencia TypeScript vive en
+`tests/parity/` (repo raíz): fixtures deterministas, casos que cubren los 20
+tools MCP y diff canónico de outputs. Ver `tests/parity/README.md`.
+
+En Fase 0 el binario no implementaba MCP todavía. Ahora el binario responde
+initialize y los 32 casos del contrato pasan en verde (bugs de TS replicados:
+el error `unknown special query` de las búsquedas es parte del expected).

@@ -1,0 +1,66 @@
+{
+  "name": "ginapse-cf",
+  "version": "0.1.0",
+  "description": "Persistent AI memory with episodic and graph-first retrieval. Ginapse + MemPalace on CF Workers.",
+  "type": "module",
+  "bin": {
+    "ginapse": "./src/entrypoints/local.ts"
+  },
+  "scripts": {
+    "dev": "wrangler dev",
+    "setup:cf": "bash scripts/setup-cf.sh",
+    "deploy": "wrangler deploy",
+    "migrate:local": "wrangler d1 migrations apply ginapse --local",
+    "migrate:prod": "wrangler d1 migrations apply ginapse",
+    "mcp": "tsx src/entrypoints/local.ts mcp",
+    "serve": "tsx src/entrypoints/local.ts serve",
+    "self-hosted": "tsx src/entrypoints/self-hosted.ts",
+    "search": "tsx src/entrypoints/local.ts search",
+    "stats": "tsx src/entrypoints/local.ts stats",
+    "decay": "tsx src/entrypoints/local.ts decay",
+    "doctor": "tsx src/entrypoints/local.ts doctor",
+    "sync": "tsx src/sync/cli.ts",
+    "sync:push": "tsx src/sync/cli.ts push",
+    "sync:pull": "tsx src/sync/cli.ts pull",
+    "sync:status": "tsx src/sync/cli.ts status",
+    "parity": "tsx tests/parity/run-parity.ts",
+    "eval": "tsx src/entrypoints/local.ts eval",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "typecheck": "tsc --noEmit",
+    "clickhouse": "tsx src/entrypoints/clickhouse.ts",
+    "hybrid": "tsx src/entrypoints/hybrid.ts",
+    "clickhouse-tei": "tsx src/entrypoints/clickhouse-tei.ts",
+    "hybrid-tei": "tsx src/entrypoints/hybrid-tei.ts"
+  },
+  "dependencies": {
+    "@lancedb/lancedb": "^0.31.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "better-sqlite3": "12.11.1",
+    "hono": "^4.12.30",
+    "zod": "4.4.3"
+  },
+  "optionalDependencies": {
+    "cassandra-driver": "^4.9.0",
+    "pg": "^8.22.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20260717.1",
+    "@semantic-release/changelog": "^6.0.3",
+    "@semantic-release/git": "^10.0.1",
+    "@semantic-release/github": "^12.0.9",
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "26.1.1",
+    "@types/pg": "^8.20.0",
+    "@vitest/coverage-v8": "4.1.10",
+    "semantic-release": "^25.0.8",
+    "tsx": "^4.23.1",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10",
+    "wrangler": "4.112.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

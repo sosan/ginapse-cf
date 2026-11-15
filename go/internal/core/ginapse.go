@@ -1,0 +1,1276 @@
+// Package core — port of src/core/ginapse.ts (GinapseCore).
+//
+// Parity notes:
+//   - TS async work runs through the scheduler; in this port Scheduled tasks
+//     execute inline & synchronously (observable equivalent given the runner's
+//     quietMs gaps).
+//   - All error messages replicate `String(err)` shapes fed into the
+//     MCP errorResult wrapper.
+//   - inputs arrive zod-parsed (parsed structs, defaults applied, unknown
+//     keys stripped).
+package core
+
+import (
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+)
+
+const ROLLING_WINDOW_MS = 60 * 60 * 1000 // 1 hour dedup window
+
+type GinapseCore struct {
+	store    Store
+	vectors  Vectors
+	embedder Embedder
+
+	scheduler      Scheduler
+	consolidator   *ConsolidationPipeline
+	reconstructor  *EpisodeReconstructor
+	graphRetriever *GraphRetriever
+	compaction     *ProjectCompaction
+
+	intentAnalyzer IntentAnalyzer
+}
+
+func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler Scheduler) *GinapseCore {
+	return &GinapseCore{
+		store:          store,
+		vectors:        vectors,
+		embedder:       embedder,
+		scheduler:      scheduler,
+		consolidator:   NewConsolidationPipeline(store, vectors, embedder),
+		reconstructor:  NewEpisodeReconstructor(store, vectors),
+		graphRetriever: &GraphRetriever{Store: store, Vectors: vectors, Embedder: embedder},
+		compaction:     NewProjectCompaction(store, vectors, embedder),
+		intentAnalyzer: IntentAnalyzer{},
+	}
+}
+
+// scoreResultItem — the shared search-item carrier.
+type scoreResultItem struct {
+	obs             Observation
+	score           float64
+	sources         []string
+	relationContext string
+	priority        float64
+}
+
+// ────────────────────────────────────────────
+// 1. mem_save
+// ────────────────────────────────────────────
+
+type SaveResultWithConflicts = SaveResult
+
+func (c *GinapseCore) MemSave(input MemSaveInput) (SaveResult, error) {
+	// Layer 1: strip private tags before storage.
+	input.Content = StripPrivate(input.Content)
+	if input.Verbatim != nil && *input.Verbatim != "" { // falsy "" → undefined
+		v := StripPrivate(*input.Verbatim)
+		input.Verbatim = &v
+	} else {
+		input.Verbatim = nil
+	}
+	if input.PromptContext != nil && *input.PromptContext != "" {
+		p := StripPrivate(*input.PromptContext)
+		input.PromptContext = &p
+	} else {
+		input.PromptContext = nil
+	}
+
+	now := timeNowMs()
+	id := GenerateID()
+	room := BuildRoom(optString(input.TopicKey))                                 // "" == null
+	hash := HashObservation(input.Title, input.Type, input.Content, input.Scope) // ── Topic key upsert ──────────────────────
+	if input.TopicKey != nil && *input.TopicKey != "" {
+		existing, ok, err := c.store.FindByTopicKey(*input.TopicKey, input.Project, orDefault(input.Scope, "project"))
+		if err != nil {
+			return SaveResult{}, err
+		}
+		if ok {
+			upd := MemUpdateInput{
+				ID:          existing.ID,
+				Title:       &input.Title,
+				Content:     &input.Content,
+				Verbatim:    input.Verbatim,
+				VerbatimSet: true, // TS: verbatim passed explicitly in the upsert call
+				Type:        &input.Type,
+			}
+			return c.MemUpdate(upd)
+		}
+	}
+
+	// ── Rolling dedup ─────────────────────────
+	dupe, ok, err := c.store.FindByHash(hash, input.Project, now-ROLLING_WINDOW_MS)
+	if err != nil {
+		return SaveResult{}, err
+	}
+	if ok {
+		if err := c.store.Update(dupe.ID, map[string]any{
+			"duplicate_count": dupe.DuplicateCnt + 1,
+			"last_seen_at":    now,
+			"updated_at":      now,
+		}); err != nil {
+			return SaveResult{}, err
+		}
+		return SaveResult{ID: dupe.ID, Status: "duplicate"}, nil
+	}
+
+	// ── Persist ───────────────────────────────
+	obs := Observation{
+		ID:            id,
+		Title:         input.Title,
+		Type:          input.Type,
+		Content:       input.Content,
+		Verbatim:      input.Verbatim, // ?? null
+		TopicKey:      input.TopicKey, // ?? null
+		Scope:         orDefault(input.Scope, "project"),
+		Project:       input.Project,
+		Room:          strPtrOrNil(room),
+		SessionID:     input.SessionID,
+		Agent:         input.Agent, // ?? null
+		PromptContext: input.PromptContext,
+		Privacy:       orDefault(input.Privacy, "public"),
+		ContentHash:   hash,
+		Strength:      1.0,
+		AccessCount:   0,
+		LastAccessed:  now,
+		ArchivedAt:    nil,
+		SupersededBy:  nil,
+		DuplicateCnt:  0,
+		RevisionCnt:   0,
+		LastSeenAt:    nil,
+		DeletedAt:     nil,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+
+	result, err := c.store.Save(obs)
+	if err != nil {
+		return SaveResult{}, err
+	}
+
+	// ── Async: embed + index + detect relations ─
+	c.scheduler.Schedule(func() error {
+		embedObs := obs // Layer 2: never embed private content
+		embedObs.Content = StripPrivate(obs.Content)
+		embedObs.Verbatim = nil
+		if obs.Verbatim != nil {
+			v := StripPrivate(*obs.Verbatim)
+			embedObs.Verbatim = &v
+		}
+		embedObs.PromptContext = nil // never embed prompt context
+
+		embs, err := c.embedder.Embed(&embedObs)
+		if err != nil {
+			return err
+		}
+		if err := c.vectors.Insert(id, embs); err != nil {
+			return err
+		}
+		return c.detectRelations(obs, embs.Drawer)
+	})
+
+	// (v0.5 rationale flow — MemSaveSchema has no rationale/extract_rationale
+	// fields; zod strips → sanitized.rationale undefined and
+	// extract_rationale !== true → no scheduled task, as in TS.)
+
+	return result, nil
+}
+
+// ────────────────────────────────────────────
+// 2. mem_update
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemUpdate(input MemUpdateInput) (SaveResult, error) {
+	// patch = {...input, updated_at: Date.now()} — zod-parsed keys only.
+	patch := map[string]any{"id": input.ID} // TS spreads input (id included)
+	if input.Title != nil {
+		patch["title"] = *input.Title
+	}
+	if input.Content != nil {
+		patch["content"] = *input.Content
+	}
+	// TS: upsert passes `verbatim: sanitized.verbatim` explicitly (undefined)
+	// → key present in the spread patch → bound as NULL by better-sqlite3.
+	// A direct mem_update omits the key entirely → verbatim untouched.
+	if input.VerbatimSet || input.Verbatim != nil {
+		patch["verbatim"] = input.Verbatim // nil → NULL (TS undefined binding)
+	}
+	if input.Type != nil {
+		patch["type"] = string(*input.Type)
+	}
+	patch["updated_at"] = timeNowMs()
+
+	existing, ok, err := c.store.GetByID(input.ID)
+	if err != nil {
+		return SaveResult{}, err
+	}
+	if !ok {
+		return SaveResult{}, toCompatErr(fmt.Sprintf("Error: Observation %s not found", input.ID))
+	}
+
+	patch["revision_count"] = existing.RevisionCnt + 1
+
+	if err := c.store.Update(input.ID, patch); err != nil {
+		return SaveResult{}, err
+	}
+
+	// Re-embed on content change
+	if (input.Content != nil && *input.Content != "") || (input.Verbatim != nil && *input.Verbatim != "") {
+		c.scheduler.Schedule(func() error {
+			updated, ok, err := c.store.GetByID(input.ID)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				return nil
+			}
+			embs, err := c.embedder.Embed(&updated)
+			if err != nil {
+				return err
+			}
+			return c.vectors.Insert(input.ID, embs)
+		})
+	}
+
+	return SaveResult{ID: input.ID, Status: "updated"}, nil
+}
+
+// ────────────────────────────────────────────
+// 3. mem_delete
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemDelete(id string, hard bool) error {
+	if err := c.store.Delete(id, hard); err != nil {
+		return err
+	}
+	if hard {
+		return c.vectors.Delete([]string{id})
+	}
+	return nil
+}
+
+// ────────────────────────────────────────────
+// 4. mem_search — hybrid v4 + optional episode
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemSearch(input MemSearchInput) (any, error) {
+	intents := c.intentAnalyzer.Analyze(input.Query)
+	useMultiIntent := len(intents) > 1 || intents[0].Type != "factual"
+	var results []scoreResultItem
+	var err error
+	if useMultiIntent {
+		results, err = c.searchIntents(input, intents)
+	} else {
+		results, err = c.searchSingleQuery(input.Query, input)
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	// Reinforce retrieved memories (spaced repetition), log search
+	c.scheduler.Schedule(func() error {
+		seenTypes := map[string]bool{}
+		var types []string
+		for _, r := range results {
+			if err := c.store.Reinforce(r.obs.ID); err != nil {
+				return err
+			}
+			if !seenTypes[r.obs.Type] {
+				seenTypes[r.obs.Type] = true
+				types = append(types, r.obs.Type)
+			}
+		}
+		if input.Project != nil {
+			return c.store.LogSearch(input.Query, *input.Project, orEmptyStrings(types))
+		}
+		return nil
+	})
+
+	compact := []CompactResult{}
+	for _, r := range results {
+		compact = append(compact, c.formatCompact(r.obs, orDefault(input.Detail, "L1"), formatOpts{
+			score: r.score, relationContext: r.relationContext,
+		}))
+	}
+
+	// v0.3: expand to Episode if requested
+	if input.ExpandEpisode && len(results) > 0 {
+		return c.reconstructor.Reconstruct(results[0].obs, EpisodeOpts{})
+	}
+
+	return compact, nil
+}
+
+func orEmptyStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+// ────────────────────────────────────────────
+// helper: searchSingleQuery / searchIntents
+// ────────────────────────────────────────────
+
+var GRAPH_RETRIEVAL_ENABLED = func() bool { return true }() // env default: true
+
+func (c *GinapseCore) searchSingleQuery(query string, input MemSearchInput) ([]scoreResultItem, error) {
+	if GRAPH_RETRIEVAL_ENABLED {
+		limit := input.Limit
+		if limit == 0 {
+			limit = 10
+		}
+		graphResults, err := c.graphRetriever.Retrieve(query, GraphRetrieveOpts{
+			Project: input.Project, TopK: int(limit), HasTopK: true, // topK passed → override default 8
+		})
+		if err != nil {
+			return nil, err
+		}
+		out := []scoreResultItem{}
+		for _, r := range graphResults {
+			out = append(out, scoreResultItem{
+				obs: r.Obs, score: r.Score, sources: r.Sources, relationContext: r.RelationContext,
+			})
+		}
+		return out, nil
+	}
+
+	queryEmbedding, err := c.embedder.EmbedQuery(query, map[string]any{"level": "drawer"})
+	if err != nil {
+		return nil, err
+	}
+	return hybridResultsToItems(HybridV4(HybridV4Input{
+		Query: query, QueryEmbedding: queryEmbedding, Project: input.Project,
+		Store: c.store, Vectors: c.vectors, Limit: int(orDefaultInt64(input.Limit, 10)),
+	}))
+}
+
+func orDefaultInt64(v int64, def int64) int64 {
+	if v == 0 {
+		return def
+	}
+	return v
+}
+
+func hybridResultsToItems(scored []ScoredResult, err error) ([]scoreResultItem, error) {
+	if err != nil {
+		return nil, err
+	}
+	out := []scoreResultItem{}
+	for _, r := range scored {
+		out = append(out, scoreResultItem{obs: r.Obs, score: r.Score, sources: r.Sources})
+	}
+	return out, nil
+}
+
+func (c *GinapseCore) searchIntents(input MemSearchInput, intents []RetrievalIntent) ([]scoreResultItem, error) {
+	perIntent := int64(2)
+	if int64(math.Ceil(float64(orDefaultInt64(input.Limit, 10))/math.Max(1, float64(len(intents))))) > perIntent {
+		perIntent = int64(math.Ceil(float64(orDefaultInt64(input.Limit, 10)) / math.Max(1, float64(len(intents)))))
+	}
+
+	var buckets [][]scoreResultItem
+	for _, intent := range intents {
+		items, err := c.dispatchIntent(intent, input, perIntent)
+		if err != nil {
+			return nil, err
+		}
+		for i := range items {
+			items[i].priority = intent.Priority
+		}
+		buckets = append(buckets, items)
+	}
+
+	seen := map[string]scoreResultItem{}
+	var order []string
+	for _, bucket := range buckets {
+		for _, item := range bucket {
+			existing, ok := seen[item.obs.ID]
+			if !ok || item.score > existing.score {
+				if !ok {
+					order = append(order, item.obs.ID)
+				}
+				seen[item.obs.ID] = item
+			}
+		}
+	}
+
+	// Re-rank by composite: semantic (score) + intent_priority + recency
+	now := timeNowMs()
+	entries := make([]scoreResultItem, 0, len(order))
+	for _, id := range order {
+		entries = append(entries, seen[id])
+	}
+	recencyScore := func(o Observation) float64 {
+		r := 1 - math.Min(1, float64(now-o.CreatedAt)/(30*24*60*60*1000))
+		if r < 0 {
+			return r
+		}
+		return r
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a := entries[i]
+		b := entries[j]
+		aScore := a.score*0.6 + recencyScore(a.obs)*0.4
+		bScore := b.score*0.6 + recencyScore(b.obs)*0.4
+		return bScore < aScore // comparator: (b.…) - (a.…)
+	})
+	limit := orDefaultInt64(input.Limit, 10)
+	if int64(len(entries)) > limit {
+		entries = entries[:limit]
+	}
+	return entries, nil
+}
+
+func (c *GinapseCore) dispatchIntent(intent RetrievalIntent, input MemSearchInput, perIntent int64) ([]scoreResultItem, error) {
+	subInput := input
+	subInput.Query = intent.Query
+	subInput.Limit = perIntent
+	subInput.ExpandEpisode = false
+
+	if intent.Type == "temporal" {
+		from := int64(float64(timeNowMs()) - 30*24*60*60*1000)
+		project := "all"
+		if input.Project != nil {
+			project = *input.Project
+		}
+		recent, err := c.store.GetByTimeRange(project, from, timeNowMs())
+		if err != nil {
+			return nil, err
+		}
+		if int64(len(recent)) > perIntent {
+			recent = recent[:perIntent]
+		}
+		out := []scoreResultItem{}
+		for _, obs := range recent {
+			out = append(out, scoreResultItem{obs: obs, score: 0.7, sources: []string{"temporal"}})
+		}
+		return out, nil
+	}
+	if intent.Type == "exploratory" {
+		// TS: topology.compute(project) — ProjectTopology is not ported in
+		// Fase 1 and no parity case dispatches an exploratory intent
+		// (queries: "auth token", "redis session", "race crash", "*").
+		return nil, toCompatErr("Error: exploratory intent is not available in the Go port")
+	}
+	return c.searchSingleQuery(intent.Query, subInput)
+}
+
+// ────────────────────────────────────────────
+// 5. mem_get_observation — layer 3
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemGetObservation(id string) (any, error) {
+	obs, ok, err := c.store.GetByID(id)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		c.scheduler.Schedule(func() error { return c.store.Reinforce(id) })
+	}
+	if !ok {
+		return nil, nil
+	}
+	return obs, nil // detail arg: dispatch passes string form → L0 → full row
+}
+
+// ────────────────────────────────────────────
+// 6. mem_timeline — layer 2
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemTimeline(obsID string) ([]CompactResult, error) {
+	obs, ok, err := c.store.GetByID(obsID)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, toCompatErr(fmt.Sprintf("Error: Observation %s not found", obsID))
+	}
+	timeline, err := c.store.Timeline(obs.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	out := []CompactResult{}
+	for _, o := range timeline {
+		score := 0.5
+		if o.ID == obsID {
+			score = 1.0
+		}
+		out = append(out, c.formatCompact(o, "L1", formatOpts{score: score}))
+	}
+	return out, nil
+}
+
+// ────────────────────────────────────────────
+// 7. mem_context
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemContext(project string, limit int64, limitSet bool) ([]CompactResult, error) {
+	resolvedLimit := limit
+	if !limitSet {
+		resolvedLimit = 20
+	}
+	observations, err := c.store.Context(project, resolvedLimit)
+	if err != nil {
+		return nil, err
+	}
+	out := []CompactResult{}
+	for _, o := range observations {
+		out = append(out, c.formatCompact(o, "L2", formatOpts{score: o.Strength}))
+	}
+	return out, nil
+}
+
+type formatOpts struct {
+	score           float64
+	relationContext string
+}
+
+func (c *GinapseCore) formatCompact(obs Observation, detail string, opts formatOpts) CompactResult {
+	base := CompactResult{
+		ID:        obs.ID,
+		Title:     obs.Title,
+		Type:      obs.Type,
+		TopicKey:  obs.TopicKey,
+		Room:      obs.Room,
+		Project:   obs.Project,
+		Detail:    detail,
+		Score:     opts.score,
+		Strength:  obs.Strength,
+		CreatedAt: obs.CreatedAt,
+	}
+
+	if detail == "L0" {
+		base.Content = optStr(obs.Content)
+		if obs.Verbatim == nil {
+			base.Verbatim = optNullableNull()
+		} else {
+			base.Verbatim = optNullableStr(*obs.Verbatim)
+		}
+		base.Excerpt = optStr(BuildExcerpt(obs.Content, 150))
+	} else if detail == "L1" {
+		base.Excerpt = optStr(BuildExcerpt(obs.Content, 150))
+	}
+
+	if opts.relationContext != "" {
+		base.RelationContext = opts.relationContext
+	}
+	return base
+}
+
+// ────────────────────────────────────────────
+// 8. mem_session_start
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemSessionStart(project string, agent *string) (SessionStartResult, error) {
+	now := timeNowMs()
+	session := Session{
+		ID:            GenerateID(),
+		Project:       project,
+		Agent:         agent,
+		BeliefsFormed: "[]",
+		StartedAt:     now,
+	}
+	if err := c.store.SaveSession(session); err != nil {
+		return SessionStartResult{}, err
+	}
+
+	previousContext, err := c.MemContext(project, 15, true)
+	if err != nil {
+		return SessionStartResult{}, err
+	}
+
+	return SessionStartResult{SessionID: session.ID, PreviousContext: previousContext}, nil
+}
+
+// ────────────────────────────────────────────
+// 9. mem_session_end — schedules consolidation
+// ────────────────────────────────────────────
+
+// MemSessionEndInput — object form of TS mem_session_end
+// ({ session_id, compress?, keepRounds? }). The MCP surface passes only the
+// string form (TS dispatch: core.mem_session_end(a.session_id) — the zod
+// schema has no compress/keepRounds fields either); the object form exists
+// for the core/REST/CLI surface, like TS.
+type MemSessionEndInput struct {
+	SessionID  string
+	Compress   *bool
+	KeepRounds *int64
+}
+
+func (c *GinapseCore) MemSessionEnd(sessionID string) error {
+	return c.MemSessionEndObj(MemSessionEndInput{SessionID: sessionID})
+}
+
+func (c *GinapseCore) MemSessionEndObj(input MemSessionEndInput) error {
+	id := input.SessionID
+	if err := c.store.UpdateSession(id, map[string]any{"ended_at": timeNowMs()}); err != nil {
+		return err
+	}
+	// v0.3: schedule consolidation
+	session, ok, err := c.store.GetSession(id)
+	if err != nil {
+		return err
+	}
+	if ok {
+		c.scheduler.Schedule(func() error {
+			result, err := c.consolidator.Consolidate(session.Project, session.StartedAt)
+			if err != nil {
+				return err
+			}
+			if result.BeliefsFormed > 0 {
+				return c.store.UpdateSession(id, map[string]any{"beliefs_formed": []any{}})
+			}
+			return nil
+		})
+
+		if input.Compress != nil && *input.Compress {
+			c.scheduler.Schedule(func() error {
+				if c.compaction == nil {
+					return errors.New("ProjectCompaction not initialized")
+				}
+				_, err := c.compaction.CompactSession(id, CompactionOptions{KeepRounds: input.KeepRounds})
+				return err
+			})
+		}
+	}
+	return nil
+}
+
+// MemPin — TS mem_pin: mark/unmark a memory as pinned (immune to archiving).
+// The pinned column only exists in the prod wiring (EnsureProdSchema); on the
+// bare local schema the UPDATE fails with "no such column: pinned" — exactly
+// the TS local latent behavior. Not an MCP tool in either implementation.
+func (c *GinapseCore) MemPin(id string, pinned bool, reason *string) error {
+	_ = reason // TS: _reason unused
+	return c.store.Update(id, map[string]any{"pinned": pinned})
+}
+
+// ────────────────────────────────────────────
+// 10. mem_session_summary
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemSessionSummary(input MemSessionSummaryInput) (SaveResult, error) {
+	// TS spreads ALL fields unconditionally — keys with undefined values
+	// still appear in the SET clause and bind NULL (verified against
+	// better-sqlite3: undefined → NULL).
+	patch := map[string]any{
+		"summary":      input.Summary,
+		"goal":         input.Goal,
+		"discoveries":  input.Discoveries,
+		"accomplished": input.Accomplished,
+		"next_steps":   input.NextSteps,
+		"files":        input.Files,
+		"ended_at":     timeNowMs(),
+	}
+
+	if err := c.store.UpdateSession(input.SessionID, patch); err != nil {
+		return SaveResult{}, err
+	}
+
+	// Also save as a searchable observation
+	title := "Session summary: untitled"
+	if input.Goal != nil {
+		title = "Session summary: " + *input.Goal
+	}
+	return c.MemSave(MemSaveInput{
+		Title:     title,
+		Type:      "discovery",
+		Content:   formatSessionSummary(input),
+		TopicKey:  strPtr("session/" + input.SessionID),
+		Project:   input.Project,
+		SessionID: input.SessionID,
+		Scope:     "project",
+	})
+}
+
+// ────────────────────────────────────────────
+// 11. mem_suggest_topic_key
+// ────────────────────────────────────────────
+
+var reSlug = regexp.MustCompile(`[^a-z0-9]+`)
+var reSlugEdges = regexp.MustCompile(`^-|-$`)
+
+func (c *GinapseCore) MemSuggestTopicKey(typ ObsType, title string) (string, error) {
+	family := typ
+	if f, ok := TopicFamilies[typ]; ok {
+		family = f
+	}
+	slug := strings.ToLower(title)
+	slug = reSlug.ReplaceAllString(slug, "-")
+	slug = reSlugEdges.ReplaceAllString(slug, "")
+	slug = utf16Slice0(slug, 50)
+	return family + "/" + slug, nil
+}
+
+// ────────────────────────────────────────────
+// 12. mem_judge — resolves conflicts
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemJudge(input MemJudgeInput) error {
+	// relation_type: MemJudgeSchema has no such field → zod leaves input
+	// without it → core default "supersedes".
+	relationType := "supersedes"
+
+	// For supersedes, soft-delete the loser
+	if relationType == "supersedes" {
+		if err := c.store.Update(input.LoserID, map[string]any{"deleted_at": timeNowMs()}); err != nil {
+			return err
+		}
+		if err := c.vectors.Delete([]string{input.LoserID}); err != nil {
+			return err
+		}
+	}
+
+	if err := c.store.SaveRelation(Relation{
+		SourceID:   input.WinnerID,
+		TargetID:   input.LoserID,
+		Type:       relationType,
+		Strength:   1.0,
+		Evidence:   input.Reason,
+		CreatedAt:  timeNowMs(),
+		ProvSet:    true,
+		Provenance: "USER",
+		Confidence: 1.0,
+		ConfSet:    true,
+		Extractor:  strPtrOrNil("manual"),
+	}); err != nil {
+		return err
+	}
+
+	// For contradicts (unreachable with the stripped schema — kept for parity)
+	if relationType == "contradicts" {
+		winner, ok, err := c.store.GetByID(input.WinnerID)
+		if err != nil {
+			return err
+		}
+		if ok {
+			if err := c.store.Update(winner.ID, map[string]any{
+				"contradiction_count": 1, // column absent → would error in TS too
+			}); err != nil {
+				return err
+			}
+		}
+		return c.decayBeliefConfidence(input.LoserID, input.WinnerID)
+	}
+	return nil
+}
+
+func (c *GinapseCore) decayBeliefConfidence(contradictedObsID, contradictingObsID string) error {
+	contradicted, ok, err := c.store.GetByID(contradictedObsID)
+	if err != nil {
+		return err
+	}
+	project := ""
+	if ok {
+		project = contradicted.Project
+	}
+	allBeliefs, err := c.store.ListBeliefs(project, 0)
+	if err != nil {
+		return err
+	}
+
+	for _, belief := range allBeliefs {
+		if !containsStr(belief.EvidenceIDs, contradictedObsID) {
+			continue
+		}
+		// v0.5 — base decay 0.10, + rationale-aware extra -0.10
+		decayAmount := 0.10
+		supportingRationale, err := c.findSupportingRationale(contradictedObsID)
+		if err != nil {
+			return err
+		}
+		for _, r := range supportingRationale {
+			if containsStr(r.contradictedBy, contradictingObsID) {
+				decayAmount += 0.10
+				break
+			}
+		}
+		newConfidence := math.Max(0.10, belief.Confidence-decayAmount)
+		contr := append(append([]string{}, belief.ContradictedBy...), contradictingObsID)
+		if err := c.store.UpdateBelief(belief.ID, map[string]any{
+			"confidence":      newConfidence,
+			"contradicted_by": contr,
+			"updated_at":      timeNowMs(),
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+type rationaleSupport struct {
+	id             string
+	contradictedBy []string
+}
+
+func (c *GinapseCore) findSupportingRationale(evidenceID string) ([]rationaleSupport, error) {
+	incoming, err := c.store.GetRelations(evidenceID)
+	if err != nil {
+		return nil, err
+	}
+	var rationaleIDs []string
+	for _, r := range incoming {
+		if r.Type == "rationale_for" {
+			if r.SourceID == evidenceID {
+				rationaleIDs = append(rationaleIDs, r.TargetID)
+			} else {
+				rationaleIDs = append(rationaleIDs, r.SourceID)
+			}
+		}
+	}
+	result := []rationaleSupport{}
+	for _, id := range rationaleIDs {
+		obs, ok, err := c.store.GetByID(id)
+		if err != nil {
+			return nil, err
+		}
+		if ok && obs.DeletedAt == nil {
+			obsRelations, err := c.store.GetRelations(id)
+			if err != nil {
+				return nil, err
+			}
+			var contradictedBy []string
+			for _, r := range obsRelations {
+				if r.Type == "contradicts" {
+					if r.SourceID == id {
+						contradictedBy = append(contradictedBy, r.TargetID)
+					} else if r.TargetID == id {
+						contradictedBy = append(contradictedBy, r.SourceID)
+					}
+				}
+			}
+			result = append(result, rationaleSupport{id: id, contradictedBy: contradictedBy})
+		}
+	}
+	return result, nil
+}
+
+// ────────────────────────────────────────────
+// 13. mem_compare
+// ────────────────────────────────────────────
+
+type CompareResult struct {
+	Similarity map[string]float64 `json:"similarity"`
+	DivergesIn string             `json:"diverges_in"`
+}
+
+func (c *GinapseCore) MemCompare(idA, idB string) (CompareResult, error) {
+	obsA, okA, err := c.store.GetByID(idA)
+	if err != nil {
+		return CompareResult{}, err
+	}
+	obsB, okB, err := c.store.GetByID(idB)
+	if err != nil {
+		return CompareResult{}, err
+	}
+	if !okA || !okB {
+		return CompareResult{}, toCompatErr("Error: One or both observations not found")
+	}
+
+	embA, err := c.embedder.Embed(&obsA)
+	if err != nil {
+		return CompareResult{}, err
+	}
+	embB, err := c.embedder.Embed(&obsB)
+	if err != nil {
+		return CompareResult{}, err
+	}
+
+	similarity := map[string]float64{
+		"global":  CosineSim(embA.Root, embB.Root),
+		"wing":    CosineSim(embA.Wing, embB.Wing),
+		"room":    CosineSim(embA.Room, embB.Room),
+		"content": CosineSim(embA.Drawer, embB.Drawer),
+	}
+
+	// Which level explains the most divergence — min entry (stable sort of
+	// Object.entries — key order: global, wing, room, content)
+	type kv struct {
+		k string
+		v float64
+	}
+	pairs := []kv{{"global", similarity["global"]}, {"wing", similarity["wing"]},
+		{"room", similarity["room"]}, {"content", similarity["content"]}}
+	sort.SliceStable(pairs, func(i, j int) bool { return pairs[i].v < pairs[j].v })
+	divergesIn := pairs[0].k
+
+	// Persist the verdict
+	if err := c.store.SaveRelation(Relation{
+		SourceID:   idA,
+		TargetID:   idB,
+		Type:       "related",
+		Strength:   similarity["global"],
+		Evidence:   "compared: diverges in " + divergesIn,
+		CreatedAt:  timeNowMs(),
+		ProvSet:    true,
+		Provenance: "INFERRED",
+		Confidence: math.Min(0.90, math.Max(0.70, similarity["global"])),
+		ConfSet:    true,
+		Extractor:  strPtrOrNil("compare"),
+	}); err != nil {
+		return CompareResult{}, err
+	}
+
+	return CompareResult{Similarity: similarity, DivergesIn: divergesIn}, nil
+}
+
+// ────────────────────────────────────────────
+// 14. mem_related — BFS graph traversal
+// ────────────────────────────────────────────
+
+type GraphRelatedOpts struct {
+	MaxDepth          int64
+	MinStrength       float64
+	Types             []string
+	ExcludeAmbiguous  *bool
+	AllowedProvenance []string
+	MinConfidence     *float64
+}
+
+func (c *GinapseCore) MemRelated(id string, opts GraphRelatedOpts) ([]GraphNode, error) {
+	visited := map[string]bool{}
+	type qItem struct {
+		id    string
+		depth int64
+	}
+	queue := []qItem{{id, 0}}
+	subgraph := []GraphNode{}
+
+	for len(queue) > 0 {
+		current := queue[0]
+		queue = queue[1:]
+		if visited[current.id] || current.depth > opts.MaxDepth {
+			continue
+		}
+		visited[current.id] = true
+
+		obs, ok, err := c.store.GetByID(current.id)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
+		}
+
+		relations, err := c.store.GetRelations(current.id)
+		if err != nil {
+			return nil, err
+		}
+		filtered := []Relation{}
+		for _, r := range relations {
+			// v0.5 — effective edge weight
+			conf := r.Confidence
+			if !r.ConfSet {
+				conf = r.Strength
+			}
+			if r.Strength*conf < opts.MinStrength {
+				continue
+			}
+			if opts.Types != nil && !containsStr(opts.Types, r.Type) {
+				continue
+			}
+			prov := r.Provenance
+			if !r.ProvSet {
+				prov = "INFERRED"
+			}
+			if opts.ExcludeAmbiguous != nil && *opts.ExcludeAmbiguous && prov == "AMBIGUOUS" {
+				continue
+			}
+			if opts.AllowedProvenance != nil && !containsStr(opts.AllowedProvenance, prov) {
+				continue
+			}
+			if opts.MinConfidence != nil && conf < *opts.MinConfidence {
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+
+		subgraph = append(subgraph, GraphNode{Obs: obs, Relations: filtered})
+
+		for _, r := range filtered {
+			queue = append(queue, qItem{id: r.TargetID, depth: current.depth + 1})
+		}
+	}
+
+	return subgraph, nil
+}
+
+// ────────────────────────────────────────────
+// 15. mem_capture_passive
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemCapturePassive(title, text string, verbatim, typ *string, project, sessionID string) (SaveResult, error) {
+	in := MemSaveInput{
+		Title:     title,
+		Type:      "discovery",
+		Content:   text,
+		Verbatim:  verbatim,
+		Project:   project,
+		SessionID: sessionID,
+		Scope:     "project",
+	}
+	if typ != nil {
+		in.Type = *typ
+	}
+	return c.MemSave(in)
+}
+
+// ────────────────────────────────────────────
+// 16. mem_current_project
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemCurrentProject(cwd string) (ProjectDetectResult, error) {
+	name := DetectProjectName(cwd)
+	if name == "" { // TS: .pop() ?? "unknown" — always truthy → confidence high
+		name = "unknown"
+	}
+	return ProjectDetectResult{Project: name, Confidence: "high"}, nil
+}
+
+// ────────────────────────────────────────────
+// 17. mem_stats
+// ────────────────────────────────────────────
+
+type StatsResult struct {
+	StoreStats
+	Embedder     string `json:"embedder"`
+	EmbedderDims int64  `json:"embedder_dims"`
+}
+
+func (c *GinapseCore) MemStats(project *string) (StatsResult, error) {
+	stats, err := c.store.Stats(project)
+	if err != nil {
+		return StatsResult{}, err
+	}
+	return StatsResult{StoreStats: stats, Embedder: c.embedder.ModelID(), EmbedderDims: c.embedder.Dims()}, nil
+}
+
+// ────────────────────────────────────────────
+// 18. mem_doctor
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemDoctor(project string) (DoctorResult, error) {
+	stats, err := c.store.Stats(&project)
+	if err != nil {
+		return DoctorResult{}, err
+	}
+	recent, err := c.store.Context(project, 1)
+	if err != nil {
+		return DoctorResult{}, err
+	}
+
+	issues := []string{}
+	if stats.AvgStrength < 0.3 {
+		issues = append(issues, "Many memories are weak — consider reviewing archived items")
+	}
+	if stats.TotalRelations == 0 && stats.TotalObservations > 10 {
+		issues = append(issues, "No relations detected — graph layer inactive")
+	}
+
+	status := "healthy"
+	if len(issues) > 0 {
+		status = "warnings"
+	}
+
+	return DoctorResult{
+		Status:           status,
+		Issues:           issues,
+		Stats:            stats,
+		Embedder:         c.embedder.ModelID(),
+		HasRecentSession: len(recent) > 0,
+	}, nil
+}
+
+// ────────────────────────────────────────────
+// 19. mem_merge_projects (admin)
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemMergeProjects(variants []string, canonical string) (MergeResult, error) {
+	merged := int64(0)
+	for _, variant := range variants {
+		if variant == canonical {
+			continue
+		}
+		obs, err := c.store.GetAll(variant, 1000) // getAll default limit 1000
+		if err != nil {
+			return MergeResult{}, err
+		}
+		for _, o := range obs {
+			if err := c.store.Update(o.ID, map[string]any{"project": canonical, "updated_at": timeNowMs()}); err != nil {
+				return MergeResult{}, err
+			}
+			merged++
+		}
+	}
+	return MergeResult{Merged: merged, Canonical: canonical}, nil
+}
+
+// ────────────────────────────────────────────
+// mem_beliefs / mem_belief_get / mem_consolidate
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) MemBeliefs(project string, minConfidence float64) ([]Belief, error) {
+	return c.store.ListBeliefs(project, minConfidence)
+}
+
+type BeliefGetResult struct {
+	Belief   Belief        `json:"belief"`
+	Evidence []Observation `json:"evidence"`
+}
+
+func (c *GinapseCore) MemBeliefGet(id string) (*BeliefGetResult, error) {
+	belief, ok, err := c.store.GetBelief(id)
+	if err != nil {
+		return nil, err
+	}
+	if !ok {
+		return nil, nil
+	}
+	evidence := []Observation{}
+	for _, obsID := range belief.EvidenceIDs {
+		obs, ok, err := c.store.GetByID(obsID)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			evidence = append(evidence, obs)
+		}
+	}
+	return &BeliefGetResult{Belief: belief, Evidence: evidence}, nil
+}
+
+func (c *GinapseCore) MemConsolidate(project string, since *int64) (ConsolidationResult, error) {
+	sinceMs := int64(float64(timeNowMs()) - 30*24*60*60*1000)
+	if since != nil {
+		sinceMs = *since
+	}
+	return c.consolidator.Consolidate(project, sinceMs)
+}
+
+// ────────────────────────────────────────────
+// Internal: detect relations after a new save
+// ────────────────────────────────────────────
+
+func (c *GinapseCore) detectRelations(obs Observation, contentEmbedding []float64) error {
+	similar, err := c.vectors.Query(contentEmbedding, "drawer", 10, 0.80, true)
+	if err != nil {
+		return err
+	}
+
+	for _, match := range similar {
+		if match.ID == obs.ID {
+			continue
+		}
+		candidate, ok, err := c.store.GetByID(match.ID)
+		if err != nil {
+			return err
+		}
+		if !ok || candidate.DeletedAt != nil {
+			continue
+		}
+
+		typ, provenance, confidence := inferRelationType(obs, candidate, match.Score)
+		if typ == "" {
+			continue
+		}
+
+		// .catch(() => {}) — ignore duplicate key errors
+		_ = c.store.SaveRelation(Relation{
+			SourceID:   obs.ID,
+			TargetID:   match.ID,
+			Type:       typ,
+			Strength:   match.Score,
+			Evidence:   "auto: semantic similarity " + toFixed3(match.Score),
+			CreatedAt:  timeNowMs(),
+			Provenance: provenance,
+			ProvSet:    true,
+			Confidence: confidence,
+			ConfSet:    true,
+			Extractor:  strPtrOrNil("auto-similarity"),
+		})
+	}
+	return nil
+}
+
+// ────────────────────────────────────────────
+// Private helpers
+// ────────────────────────────────────────────
+
+func inferRelationType(obs, candidate Observation, score float64) (string, string, float64) {
+	// Same topic_key → supersedes
+	if obs.TopicKey != nil && candidate.TopicKey != nil && *obs.TopicKey == *candidate.TopicKey {
+		return "supersedes", "EXTRACTED", 0.95
+	}
+	// Same room + high similarity → extends
+	if obs.Room != nil && candidate.Room != nil && *obs.Room == *candidate.Room && score > 0.90 {
+		return "extends", "EXTRACTED", math.Min(0.95, score)
+	}
+	// High similarity, ambiguous type → related, EXTRACTED
+	if score > 0.90 {
+		return "related", "EXTRACTED", math.Min(0.95, score)
+	}
+	// Medium similarity → related, INFERRED
+	if score > 0.85 {
+		return "related", "INFERRED", math.Min(0.85, score)
+	}
+	// Below threshold: do not persist
+	return "", "INFERRED", score
+}
+
+func formatSessionSummary(input MemSessionSummaryInput) string {
+	return strings.Join([]string{
+		"Goal: " + orDash(input.Goal),
+		"Discoveries: " + orDash(input.Discoveries),
+		"Accomplished: " + orDash(input.Accomplished),
+		"Next steps: " + orDash(input.NextSteps),
+		"Files: " + orDash(input.Files),
+	}, "\n")
+}
+
+func orDash(s *string) string {
+	if s == nil {
+		return "—"
+	}
+	return *s
+}
+
+// toFixed3 — JS n.toFixed(3)
+func toFixed3(n float64) string {
+	return strconv.FormatFloat(n, 'f', 3, 64)
+}
+
+func containsStr(list []string, s string) bool {
+	for _, v := range list {
+		if v == s {
+			return true
+		}
+	}
+	return false
+}
+
+func strPtr(s string) *string { return &s }
+
+func strPtrOrNil(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
+func orDefault(s, def string) string {
+	if s == "" {
+		return def
+	}
+	return s
+}
+
+// toCompatErr preserves the exact JS `String(err)` message for errorResult.
+func toCompatErr(msg string) error {
+	return &TSCompatError{Msg: msg}
+}

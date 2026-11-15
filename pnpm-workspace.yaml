@@ -1,0 +1,14 @@
+# pnpm ≥10 / pnpm 12 requires explicit review of dependency build scripts.
+# better-sqlite3 NEEDS its install script (prebuild-install / node-gyp) to
+# place the native binding; without it the local server and the parity
+# harness cannot open any SQLite DB.
+#
+# The rest ship prebuilt platform binaries via optionalDependencies and
+# their install scripts are unnecessary → explicitly denied.
+allowBuilds:
+  better-sqlite3: true
+  esbuild: false
+  onnxruntime-node: false
+  protobufjs: false
+  sharp: false
+  workerd: false

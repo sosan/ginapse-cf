@@ -1,0 +1,183 @@
+# ─────────────────────────────────────────────────────────────────
+# ginapse-cf — multi-region
+# ScyllaDB cluster (writes, replication) + ClickHouse (reads/analytics)
+# + Ollama (embeddings, local per-region)
+#
+# Use case: 100+ agents, multiple datacenters, global teams
+#
+# Topology:
+#   Region EU  → scylla-eu-1, scylla-eu-2  + clickhouse-eu  + ginapse-eu
+#   Region US  → scylla-us-1, scylla-us-2  + clickhouse-us  + ginapse-us
+#   ScyllaDB replicates writes across regions automatically.
+#   ClickHouse is region-local (reads stay fast, near the agents).
+#   A nightly job syncs CH across regions (or use CH Keeper for HA).
+#
+# This compose runs the EU region.
+# Replicate with DC=us-east for the US region.
+#
+# Start:
+#   docker compose -f docker/docker-compose.multi-region.yml up -d
+# ─────────────────────────────────────────────────────────────────
+
+x-scylla-common: &scylla-common
+  image: scylladb/scylla:5.4
+  restart: unless-stopped
+  volumes:
+    - ./migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql
+  ulimits:
+    memlock: -1
+
+services:
+  # ── ScyllaDB — 2-node EU cluster ────────────────────────────────
+  # In production: 3+ nodes per DC, RF=3
+  # Add US DC by pointing a second compose at these seeds.
+
+  scylla-eu-1:
+    <<: *scylla-common
+    container_name: ginapse-scylla-eu-1
+    ports:
+      - "9042:9042"
+    command: >
+      --seeds scylla-eu-1
+      --listen-address scylla-eu-1
+      --rpc-address scylla-eu-1
+      --broadcast-rpc-address scylla-eu-1
+      --dc eu-west
+      --rack rack1
+      --smp 2
+      --memory 2G
+      --overprovisioned 1
+    volumes:
+      - scylla-eu-1-data:/var/lib/scylla
+      - ./migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql
+    healthcheck:
+      test: ["CMD", "cqlsh", "scylla-eu-1", "-e", "describe keyspaces"]
+      interval: 30s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+
+  scylla-eu-2:
+    <<: *scylla-common
+    container_name: ginapse-scylla-eu-2
+    command: >
+      --seeds scylla-eu-1
+      --listen-address scylla-eu-2
+      --rpc-address scylla-eu-2
+      --broadcast-rpc-address scylla-eu-2
+      --dc eu-west
+      --rack rack2
+      --smp 2
+      --memory 2G
+      --overprovisioned 1
+    volumes:
+      - scylla-eu-2-data:/var/lib/scylla
+    depends_on:
+      scylla-eu-1:
+        condition: service_healthy
+
+  # ── ClickHouse — EU region read replica ─────────────────────────
+  # Each region has its own CH instance.
+  # Observations written locally, synced nightly across regions.
+
+  clickhouse-eu:
+    image: clickhouse/clickhouse-server:24-alpine
+    container_name: ginapse-clickhouse-eu
+    restart: unless-stopped
+    ports:
+      - "8123:8123"
+    environment:
+      CLICKHOUSE_USER: ginapse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-changeme}
+      CLICKHOUSE_DB: ginapse
+    volumes:
+      - clickhouse-eu-data:/var/lib/clickhouse
+      - ./migrations/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "wget",
+          "--no-verbose",
+          "--tries=1",
+          "--spider",
+          "http://localhost:8123/ping",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+
+  # ── Ollama — per-region embedding ───────────────────────────────
+  # Each region runs its own Ollama to avoid cross-region latency.
+
+  ollama-eu:
+    image: ollama/ollama:latest
+    container_name: ginapse-ollama-eu
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-eu-data:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: "24h"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        ollama serve &
+        sleep 5
+        ollama pull nomic-embed-text
+        wait
+
+  # ── ginapse-cf EU instance ────────────────────────────────────────
+  ginapse-eu:
+    image: node:20-alpine
+    container_name: ginapse-eu
+    restart: unless-stopped
+    working_dir: /app
+    ports:
+      - "7437:7437"
+    environment:
+      NODE_ENV: production
+      REGION: eu-west
+
+      # ClickHouse — local EU instance
+      CLICKHOUSE_URL: http://clickhouse-eu:8123
+      CLICKHOUSE_DB: ginapse
+      CLICKHOUSE_USER: ginapse
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-changeme}
+
+      # ScyllaDB — connect to EU nodes, replicates to US automatically
+      SCYLLA_CONTACT_POINTS: scylla-eu-1,scylla-eu-2
+      SCYLLA_DC: eu-west
+      SCYLLA_KEYSPACE: ginapse
+
+      # Ollama — local EU instance
+      OLLAMA_URL: http://ollama-eu:11434
+
+      PORT: 7437
+      # ENGRAM_TOKEN:        ${ENGRAM_TOKEN}
+    volumes:
+      - .:/app
+      - /app/node_modules
+    command: ["npx", "tsx", "src/entrypoints/hybrid.ts"]
+    depends_on:
+      clickhouse-eu:
+        condition: service_healthy
+      scylla-eu-1:
+        condition: service_healthy
+      ollama-eu:
+        condition: service_started
+
+volumes:
+  scylla-eu-1-data:
+  scylla-eu-2-data:
+  clickhouse-eu-data:
+  ollama-eu-data:
+
+networks:
+  default:
+    name: ginapse-eu-network

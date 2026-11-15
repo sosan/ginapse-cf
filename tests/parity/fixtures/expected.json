@@ -1,0 +1,1222 @@
+{
+  "version": 2,
+  "seed": {
+    "version": 1,
+    "anchor_epoch_ms": 1700000000000,
+    "observation_count": 33,
+    "session_count": 4,
+    "relation_count": 8,
+    "belief_count": 3,
+    "search_log_count": 5
+  },
+  "cases": [
+    {
+      "name": "current_project_basename",
+      "tool": "mem_current_project",
+      "args": {
+        "cwd": "/tmp/fase0-demo-app"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "confidence": "high",
+          "project": "fase0-demo-app"
+        }
+      }
+    },
+    {
+      "name": "session_start",
+      "tool": "mem_session_start",
+      "args": {
+        "project": "ginapse-cf",
+        "agent": "parity-driver"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "previous_context": [
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-personal-003",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Local-first memory storage",
+              "topic_key": null,
+              "type": "decision"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-personal-002",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.9,
+              "strength": 0.9,
+              "title": "Commit message convention",
+              "topic_key": null,
+              "type": "pattern"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-personal-001",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "User prefers short PRs",
+              "topic_key": null,
+              "type": "learning"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-025",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Session cookie sameSite config",
+              "topic_key": null,
+              "type": "config"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-024",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.3,
+              "strength": 0.3,
+              "title": "Session lock contention metrics",
+              "topic_key": null,
+              "type": "discovery"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-023",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.28,
+              "strength": 0.28,
+              "title": "Cookie expires drift on slow clocks",
+              "topic_key": null,
+              "type": "bugfix"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-021",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 0.24,
+              "strength": 0.24,
+              "title": "Use SQLite for local storage",
+              "topic_key": "architecture/local-store",
+              "type": "decision"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-020",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Private audit notes",
+              "topic_key": null,
+              "type": "discovery"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-019",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Retry with jitter helper",
+              "topic_key": null,
+              "type": "pattern"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-018",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Semantic dedup threshold analysis",
+              "topic_key": null,
+              "type": "discovery"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-017",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Internal RPC keep-alive design",
+              "topic_key": null,
+              "type": "architecture"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-016",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Deprecate JSON logging in favor of OTLP",
+              "topic_key": null,
+              "type": "decision"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-015",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.35,
+              "strength": 0.35,
+              "title": "Postgres connection pool sizing",
+              "topic_key": null,
+              "type": "config"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-014",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "K8s upgrade checklist for stateful sets",
+              "topic_key": null,
+              "type": "learning"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-013",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Null-safe metrics collector",
+              "topic_key": null,
+              "type": "bugfix"
+            }
+          ],
+          "session_id": "@id01"
+        }
+      }
+    },
+    {
+      "name": "save_full",
+      "tool": "mem_save",
+      "args": {
+        "title": "HNSW vector index swap",
+        "type": "architecture",
+        "content": "Decision: replace LanceDB with pure-Go HNSW persisted in SQLite.",
+        "verbatim": "idx := hnsw.New(64, cosine)",
+        "topic_key": "architecture/vector-index",
+        "scope": "project",
+        "project": "ginapse-cf",
+        "session_id": "sess-gin-003",
+        "agent": "parity-driver",
+        "prompt_context": "decide vector store for go rewrite",
+        "privacy": "public",
+        "capture_prompt": true
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "@id01",
+          "status": "saved"
+        }
+      }
+    },
+    {
+      "name": "save_duplicate_rolling_window",
+      "tool": "mem_save",
+      "args": {
+        "title": "HNSW vector index swap",
+        "type": "architecture",
+        "content": "Decision: replace LanceDB with pure-Go HNSW persisted in SQLite.",
+        "project": "ginapse-cf",
+        "session_id": "sess-gin-003"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "@id01",
+          "status": "duplicate"
+        }
+      }
+    },
+    {
+      "name": "save_topic_key_upsert",
+      "tool": "mem_save",
+      "args": {
+        "title": "Refresh tokens honoured via httpOnly cookie",
+        "type": "decision",
+        "content": "Updated: refresh token rotation now single-use with reuse detection.",
+        "topic_key": "architecture/refresh-token",
+        "project": "ginapse-cf",
+        "session_id": "sess-gin-003"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "obs-gin-002",
+          "status": "updated"
+        }
+      }
+    },
+    {
+      "name": "save_validation_error",
+      "tool": "mem_save",
+      "args": {},
+      "expected": {
+        "isError": true,
+        "content": "Error: Invalid input: title: Invalid input: expected string, received undefined, type: Invalid option: expected one of \"bugfix\"|\"architecture\"|\"decision\"|\"pattern\"|\"config\"|\"discovery\"|\"learning\", content: Invalid input: expected string, received undefined, project: Invalid input: expected string, received undefined, session_id: Invalid input: expected string, received undefined"
+      }
+    },
+    {
+      "name": "save_prompt_context",
+      "tool": "mem_save_prompt",
+      "args": {
+        "session_id": "sess-gin-003",
+        "project": "ginapse-cf",
+        "prompt_context": "fase0 context: parity harness case list"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "capture_passive",
+      "tool": "mem_capture_passive",
+      "args": {
+        "title": "Driver learned: fixture ordering",
+        "type": "learning",
+        "text": "Fixture ordering matters: search cases follow write cases.",
+        "project": "ginapse-cf",
+        "session_id": "sess-gin-003"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "@id01",
+          "status": "saved"
+        }
+      }
+    },
+    {
+      "name": "update_observation",
+      "tool": "mem_update",
+      "args": {
+        "id": "obs-gin-018",
+        "title": "Semantic dedup threshold revised",
+        "content": "Semantic dedup threshold: 0.84 cosine after re-tuning."
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "obs-gin-018",
+          "status": "updated"
+        }
+      }
+    },
+    {
+      "name": "search_project",
+      "tool": "mem_search",
+      "args": {
+        "query": "auth token",
+        "project": "ginapse-cf",
+        "limit": 10,
+        "scope": "all",
+        "expand_episode": true,
+        "detail": "L1"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: SqliteError: unknown special query: "
+      }
+    },
+    {
+      "name": "search_global_L2",
+      "tool": "mem_search",
+      "args": {
+        "query": "redis session",
+        "limit": 10,
+        "scope": "all",
+        "expand_episode": true,
+        "detail": "L2"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: SqliteError: unknown special query: "
+      }
+    },
+    {
+      "name": "search_types_filter",
+      "tool": "mem_search",
+      "args": {
+        "query": "race crash",
+        "types": [
+          "bugfix"
+        ],
+        "project": "ginapse-cf",
+        "limit": 5,
+        "scope": "all",
+        "expand_episode": true,
+        "detail": "L1"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: SqliteError: unknown special query: "
+      }
+    },
+    {
+      "name": "search_wildcard_L0",
+      "tool": "mem_search",
+      "args": {
+        "query": "*",
+        "project": "ginapse-cf",
+        "limit": 10,
+        "scope": "all",
+        "expand_episode": false,
+        "detail": "L0"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: SqliteError: unknown special query: "
+      }
+    },
+    {
+      "name": "get_observation_L0",
+      "tool": "mem_get_observation",
+      "args": {
+        "id": "obs-gin-002",
+        "detail": "L0"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "access_count": 0,
+          "agent": "claude-code",
+          "archived_at": null,
+          "content": "Updated: refresh token rotation now single-use with reuse detection.",
+          "content_hash": "65a99cbf91bcdb42",
+          "created_at": "@T",
+          "deleted_at": null,
+          "duplicate_count": 0,
+          "id": "obs-gin-002",
+          "last_accessed": "@T",
+          "last_seen_at": null,
+          "privacy": "public",
+          "project": "ginapse-cf",
+          "prompt_context": "how should we store refresh tokens securely",
+          "revision_count": 1,
+          "room": "architecture",
+          "scope": "project",
+          "session_id": "sess-gin-001",
+          "strength": 1,
+          "superseded_by": null,
+          "title": "Refresh tokens honoured via httpOnly cookie",
+          "topic_key": "architecture/refresh-token",
+          "type": "decision",
+          "updated_at": "@T",
+          "verbatim": null
+        }
+      }
+    },
+    {
+      "name": "get_observation_after_update",
+      "tool": "mem_get_observation",
+      "args": {
+        "id": "obs-gin-018",
+        "detail": "L0"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "access_count": 0,
+          "agent": null,
+          "archived_at": null,
+          "content": "Semantic dedup threshold: 0.84 cosine after re-tuning.",
+          "content_hash": "c6a02e96b756997a",
+          "created_at": "@T",
+          "deleted_at": null,
+          "duplicate_count": 0,
+          "id": "obs-gin-018",
+          "last_accessed": "@T",
+          "last_seen_at": null,
+          "privacy": "public",
+          "project": "ginapse-cf",
+          "prompt_context": null,
+          "revision_count": 1,
+          "room": null,
+          "scope": "project",
+          "session_id": "sess-gin-003",
+          "strength": 1,
+          "superseded_by": null,
+          "title": "Semantic dedup threshold revised",
+          "topic_key": null,
+          "type": "discovery",
+          "updated_at": "@T",
+          "verbatim": null
+        }
+      }
+    },
+    {
+      "name": "timeline",
+      "tool": "mem_timeline",
+      "args": {
+        "observation_id": "obs-gin-006"
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Race condition in session refresh under concurrent tab load.",
+            "id": "obs-gin-006",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 1,
+            "strength": 0.65,
+            "title": "Race condition in session refresh",
+            "topic_key": null,
+            "type": "bugfix"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Move session storage to Redis to support horizontal scale.",
+            "id": "obs-gin-007",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 1,
+            "title": "Move session storage to Redis",
+            "topic_key": null,
+            "type": "decision"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Redis key expiry interacts badly with sliding sessions; prefer explicit renew.",
+            "id": "obs-gin-008",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 0.42,
+            "title": "Redis key expiry vs sliding sessions",
+            "topic_key": null,
+            "type": "learning"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Rate limiting at edge with sliding window; token bucket per IP.",
+            "id": "obs-gin-009",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 0.2,
+            "title": "Rate limiting at edge",
+            "topic_key": null,
+            "type": "architecture"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Retry loop on 429 exhausted the request budget in tests.",
+            "id": "obs-gin-010",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 0.15,
+            "title": "Retry loop on 429 exhausted budget",
+            "topic_key": null,
+            "type": "bugfix"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Redis migration rationale: single-node SQLite cannot scale writes.",
+            "id": "obs-gin-011",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 1,
+            "title": "Redis migration rationale",
+            "topic_key": null,
+            "type": "rationale"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Use SQLite for local storage — superseded by Redis decision.",
+            "id": "obs-gin-021",
+            "project": "ginapse-cf",
+            "room": "architecture",
+            "score": 0.5,
+            "strength": 0.24,
+            "title": "Use SQLite for local storage",
+            "topic_key": "architecture/local-store",
+            "type": "decision"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Session lock contention metrics show spikes at 9am wall time.",
+            "id": "obs-gin-024",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 0.3,
+            "title": "Session lock contention metrics",
+            "topic_key": null,
+            "type": "discovery"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Session cookie sameSite: strict; secure: true in prod.",
+            "id": "obs-gin-025",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 1,
+            "title": "Session cookie sameSite config",
+            "topic_key": null,
+            "type": "config"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L1",
+            "excerpt": "Local-first memory storage: memory stays on the machine by default.",
+            "id": "obs-personal-003",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.5,
+            "strength": 1,
+            "title": "Local-first memory storage",
+            "topic_key": null,
+            "type": "decision"
+          }
+        ]
+      }
+    },
+    {
+      "name": "context",
+      "tool": "mem_context",
+      "args": {
+        "project": "ginapse-cf",
+        "limit": 5,
+        "detail": "L2"
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "@id01",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Driver learned: fixture ordering",
+            "topic_key": null,
+            "type": "learning"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "@id02",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Prompt context",
+            "topic_key": null,
+            "type": "discovery"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "@id03",
+            "project": "ginapse-cf",
+            "room": "architecture",
+            "score": 1,
+            "strength": 1,
+            "title": "HNSW vector index swap",
+            "topic_key": "architecture/vector-index",
+            "type": "architecture"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-personal-003",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Local-first memory storage",
+            "topic_key": null,
+            "type": "decision"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-personal-002",
+            "project": "ginapse-cf",
+            "room": null,
+            "score": 0.9,
+            "strength": 0.9,
+            "title": "Commit message convention",
+            "topic_key": null,
+            "type": "pattern"
+          }
+        ]
+      }
+    },
+    {
+      "name": "compare",
+      "tool": "mem_compare",
+      "args": {
+        "id_a": "obs-gin-001",
+        "id_b": "obs-gin-007"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "diverges_in": "global",
+          "similarity": {
+            "content": -0.009225974,
+            "global": -0.162869004,
+            "room": -0.055792126,
+            "wing": -0.143145272
+          }
+        }
+      }
+    },
+    {
+      "name": "related",
+      "tool": "mem_related",
+      "args": {
+        "id": "obs-gin-001",
+        "max_depth": 2,
+        "min_strength": 0.2
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "obs": {
+              "access_count": 0,
+              "agent": "claude-code",
+              "archived_at": null,
+              "content": "Checked: /login flow, refresh token handling, cookie flags.",
+              "content_hash": "5879b281b743a8e9",
+              "created_at": "@T",
+              "deleted_at": null,
+              "duplicate_count": 0,
+              "id": "obs-gin-001",
+              "last_accessed": "@T",
+              "last_seen_at": null,
+              "privacy": "public",
+              "project": "ginapse-cf",
+              "prompt_context": null,
+              "revision_count": 0,
+              "room": "architecture",
+              "scope": "project",
+              "session_id": "sess-gin-001",
+              "strength": 1,
+              "superseded_by": null,
+              "title": "Auth uses RS256 JWT with 15 min TTL",
+              "topic_key": "architecture/auth-model",
+              "type": "architecture",
+              "updated_at": "@T",
+              "verbatim": null
+            },
+            "relations": [
+              {
+                "confidence": 0.8,
+                "created_at": "@T",
+                "evidence": "shared auth model flow",
+                "extractor": null,
+                "provenance": "EXTRACTED",
+                "source_id": "obs-gin-003",
+                "strength": 0.8,
+                "target_id": "obs-gin-001",
+                "type": "extends"
+              },
+              {
+                "confidence": 0.7,
+                "created_at": "@T",
+                "evidence": "SQLite vs Redis storage decision",
+                "extractor": null,
+                "provenance": "INFERRED",
+                "source_id": "obs-gin-007",
+                "strength": 0.7,
+                "target_id": "obs-gin-001",
+                "type": "contradicts"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "judge",
+      "tool": "mem_judge",
+      "args": {
+        "winner_id": "obs-gin-013",
+        "loser_id": "obs-gin-012",
+        "reason": "collector fix supersedes crash discovery"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "beliefs_list",
+      "tool": "mem_beliefs",
+      "args": {
+        "project": "ginapse-cf",
+        "min_confidence": 0.5,
+        "limit": 20
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "confidence": 0.9,
+            "contradicted_by": [],
+            "created_at": "@T",
+            "deleted_at": null,
+            "evidence_ids": [
+              "obs-gin-007"
+            ],
+            "id": "belief-gin-1",
+            "pinned": false,
+            "project": "ginapse-cf",
+            "statement": "Session storage moves to Redis under task lock",
+            "updated_at": "@T"
+          },
+          {
+            "confidence": 0.75,
+            "contradicted_by": [],
+            "created_at": "@T",
+            "deleted_at": null,
+            "evidence_ids": [
+              "obs-gin-002"
+            ],
+            "id": "belief-gin-2",
+            "pinned": true,
+            "project": "ginapse-cf",
+            "statement": "Refresh tokens never leave httpOnly cookies",
+            "updated_at": "@T"
+          }
+        ]
+      }
+    },
+    {
+      "name": "belief_get",
+      "tool": "mem_belief_get",
+      "args": {
+        "id": "belief-gin-1"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "belief": {
+            "confidence": 0.9,
+            "contradicted_by": [],
+            "created_at": "@T",
+            "deleted_at": null,
+            "evidence_ids": [
+              "obs-gin-007"
+            ],
+            "id": "belief-gin-1",
+            "pinned": false,
+            "project": "ginapse-cf",
+            "statement": "Session storage moves to Redis under task lock",
+            "updated_at": "@T"
+          },
+          "evidence": [
+            {
+              "access_count": 0,
+              "agent": null,
+              "archived_at": null,
+              "content": "Move session storage to Redis to support horizontal scale.",
+              "content_hash": "85def601fe5d0ebe",
+              "created_at": "@T",
+              "deleted_at": null,
+              "duplicate_count": 0,
+              "id": "obs-gin-007",
+              "last_accessed": "@T",
+              "last_seen_at": null,
+              "privacy": "public",
+              "project": "ginapse-cf",
+              "prompt_context": null,
+              "revision_count": 2,
+              "room": null,
+              "scope": "project",
+              "session_id": "sess-gin-002",
+              "strength": 1,
+              "superseded_by": null,
+              "title": "Move session storage to Redis",
+              "topic_key": null,
+              "type": "decision",
+              "updated_at": "@T",
+              "verbatim": null
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "session_summary",
+      "tool": "mem_session_summary",
+      "args": {
+        "session_id": "sess-gin-003",
+        "project": "ginapse-cf",
+        "goal": "run parity harness",
+        "discoveries": "fixture determinism holds",
+        "accomplished": "write+read cases exercised",
+        "next_steps": "implement Go phase 1",
+        "files": "tests/parity/run-parity.ts",
+        "summary": "fase0 parity run"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "id": "@id01",
+          "status": "saved"
+        }
+      }
+    },
+    {
+      "name": "consolidate",
+      "tool": "mem_consolidate",
+      "args": {
+        "project": "ginapse-cf"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "beliefs_formed": 0,
+          "beliefs_updated": 0,
+          "contradiction_clusters": [],
+          "duration_ms": "@ms",
+          "obs_processed": 2,
+          "obs_superseded": 0
+        }
+      }
+    },
+    {
+      "name": "beliefs_after_consolidation",
+      "tool": "mem_beliefs",
+      "args": {
+        "project": "ginapse-cf",
+        "min_confidence": 0.5,
+        "limit": 20
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "confidence": 0.9,
+            "contradicted_by": [],
+            "created_at": "@T",
+            "deleted_at": null,
+            "evidence_ids": [
+              "obs-gin-007"
+            ],
+            "id": "belief-gin-1",
+            "pinned": false,
+            "project": "ginapse-cf",
+            "statement": "Session storage moves to Redis under task lock",
+            "updated_at": "@T"
+          },
+          {
+            "confidence": 0.75,
+            "contradicted_by": [],
+            "created_at": "@T",
+            "deleted_at": null,
+            "evidence_ids": [
+              "obs-gin-002"
+            ],
+            "id": "belief-gin-2",
+            "pinned": true,
+            "project": "ginapse-cf",
+            "statement": "Refresh tokens never leave httpOnly cookies",
+            "updated_at": "@T"
+          }
+        ]
+      }
+    },
+    {
+      "name": "session_end",
+      "tool": "mem_session_end",
+      "args": {
+        "session_id": "sess-gin-003",
+        "compress": false,
+        "keepRounds": 10
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "ok": true
+        }
+      }
+    },
+    {
+      "name": "stats_global",
+      "tool": "mem_stats",
+      "args": {},
+      "expected": {
+        "isError": false,
+        "content": {
+          "archived": 0,
+          "avg_strength": 0.836857143,
+          "by_project": {
+            "ginapse-cf": 30,
+            "side-project-x": 5
+          },
+          "by_type": {
+            "architecture": 5,
+            "bugfix": 5,
+            "config": 3,
+            "decision": 6,
+            "discovery": 6,
+            "learning": 5,
+            "pattern": 4,
+            "rationale": 1
+          },
+          "deleted": 0,
+          "embedder": "deterministic-stub@v1",
+          "embedder_dims": 64,
+          "total_observations": 35,
+          "total_relations": 10,
+          "total_sessions": 5
+        }
+      }
+    },
+    {
+      "name": "stats_project",
+      "tool": "mem_stats",
+      "args": {
+        "project": "ginapse-cf"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "archived": 0,
+          "avg_strength": 0.809666667,
+          "by_project": {
+            "ginapse-cf": 30
+          },
+          "by_type": {
+            "architecture": 4,
+            "bugfix": 4,
+            "config": 3,
+            "decision": 5,
+            "discovery": 6,
+            "learning": 4,
+            "pattern": 3,
+            "rationale": 1
+          },
+          "deleted": 0,
+          "embedder": "deterministic-stub@v1",
+          "embedder_dims": 64,
+          "total_observations": 30,
+          "total_relations": 10,
+          "total_sessions": 5
+        }
+      }
+    },
+    {
+      "name": "doctor",
+      "tool": "mem_doctor",
+      "args": {
+        "project": "ginapse-cf"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "embedder": "deterministic-stub@v1",
+          "has_recent_session": true,
+          "issues": [],
+          "stats": {
+            "archived": 0,
+            "avg_strength": 0.809666667,
+            "by_project": {
+              "ginapse-cf": 30
+            },
+            "by_type": {
+              "architecture": 4,
+              "bugfix": 4,
+              "config": 3,
+              "decision": 5,
+              "discovery": 6,
+              "learning": 4,
+              "pattern": 3,
+              "rationale": 1
+            },
+            "deleted": 0,
+            "total_observations": 30,
+            "total_relations": 10,
+            "total_sessions": 5
+          },
+          "status": "healthy"
+        }
+      }
+    },
+    {
+      "name": "merge_projects",
+      "tool": "mem_merge_projects",
+      "args": {
+        "variants": [
+          "side-project-x"
+        ],
+        "canonical": "side-project-x-main"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "canonical": "side-project-x-main",
+          "merged": 5
+        }
+      }
+    },
+    {
+      "name": "context_after_merge",
+      "tool": "mem_context",
+      "args": {
+        "project": "side-project-x-main",
+        "limit": 5,
+        "detail": "L2"
+      },
+      "expected": {
+        "isError": false,
+        "content": [
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-side-005",
+            "project": "side-project-x-main",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Graceful shutdown pattern",
+            "topic_key": null,
+            "type": "pattern"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-side-004",
+            "project": "side-project-x-main",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "SSR hydration mismatch fix",
+            "topic_key": null,
+            "type": "bugfix"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-side-003",
+            "project": "side-project-x-main",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Edge caching warm-up strategy",
+            "topic_key": null,
+            "type": "learning"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-side-002",
+            "project": "side-project-x-main",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Server-side rendering via Vite",
+            "topic_key": null,
+            "type": "decision"
+          },
+          {
+            "created_at": "@T",
+            "detail": "L2",
+            "id": "obs-side-001",
+            "project": "side-project-x-main",
+            "room": null,
+            "score": 1,
+            "strength": 1,
+            "title": "Side project uses Postgres only",
+            "topic_key": null,
+            "type": "architecture"
+          }
+        ]
+      }
+    },
+    {
+      "name": "stats_after_merge",
+      "tool": "mem_stats",
+      "args": {},
+      "expected": {
+        "isError": false,
+        "content": {
+          "archived": 0,
+          "avg_strength": 0.836857143,
+          "by_project": {
+            "ginapse-cf": 30,
+            "side-project-x-main": 5
+          },
+          "by_type": {
+            "architecture": 5,
+            "bugfix": 5,
+            "config": 3,
+            "decision": 6,
+            "discovery": 6,
+            "learning": 5,
+            "pattern": 4,
+            "rationale": 1
+          },
+          "deleted": 0,
+          "embedder": "deterministic-stub@v1",
+          "embedder_dims": 64,
+          "total_observations": 35,
+          "total_relations": 10,
+          "total_sessions": 5
+        }
+      }
+    }
+  ]
+}

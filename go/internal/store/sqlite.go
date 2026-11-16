@@ -44,6 +44,13 @@ func Open(dbPath, schema string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
+	// Multi-process robustness: the CLI and serve can open the same DB
+	// concurrently (WAL allows parallel readers); busy_timeout keeps writer
+	// collisions transient instead of failing with SQLITE_BUSY.
+	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, err

@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	fe "github.com/anush008/fastembed-go"
 
@@ -183,7 +184,11 @@ func ensureModelFiles() (string, error) {
 }
 
 func httpDownload(url, dst string) error {
-	resp, err := http.Get(url)
+	// Model files are ~100MB (onnx) — generous budget, but bounded: a hung
+	// download must not hang the binary forever (TS has no equivalent;
+	// this is bootstrap-only).
+	client := &http.Client{Timeout: 5 * time.Minute}
+	resp, err := client.Get(url)
 	if err != nil {
 		return err
 	}

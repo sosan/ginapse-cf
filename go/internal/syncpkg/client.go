@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
@@ -35,6 +34,13 @@ func NewClient(serverURL, token string, local *Syncable, strategy core.VectorSyn
 		HTTP:      &http.Client{Timeout: 60 * time.Second},
 	}
 }
+
+// maxRespBody — bound on any peer response we decode (chunks can carry up
+// to 5000 observations; 64MB is generous). Prevents a hostile/misbehaving
+// peer from exhausting memory.
+const maxRespBody = 64 << 20
+
+func limitedBody(r io.Reader) io.Reader { return io.LimitReader(r, maxRespBody) }
 
 // Push — local → cloud (TS SyncClient.push).
 func (c *Client) Push() (core.SyncResult, error) {
@@ -78,7 +84,7 @@ func (c *Client) Pull() (core.SyncResult, error) {
 		return core.SyncResult{}, fmt.Errorf("sync pull failed: %s", resp.Status)
 	}
 	var chunk core.SyncChunk
-	if err := json.NewDecoder(resp.Body).Decode(&chunk); err != nil {
+	if err := json.NewDecoder(limitedBody(resp.Body)).Decode(&chunk); err != nil {
 		return core.SyncResult{}, fmt.Errorf("sync pull decode: %w", err)
 	}
 	return c.Local.ImportChunk(&chunk)
@@ -113,20 +119,15 @@ func (c *Client) Status() (core.SyncManifest, error) {
 		return core.SyncManifest{}, fmt.Errorf("cloud manifest fetch failed: %s", resp.Status)
 	}
 	var remote core.SyncManifest
-	if err := json.NewDecoder(resp.Body).Decode(&remote); err != nil {
+	if err := json.NewDecoder(limitedBody(resp.Body)).Decode(&remote); err != nil {
 		return core.SyncManifest{}, err
 	}
 	return remote, nil
 }
 
-// post — shared bearer POST helper.
+// post — shared bearer POST helper. (http.NewRequest validates the URL.)
 func (c *Client) post(path string, body []byte) (*http.Response, error) {
-	u := c.ServerURL + path
-	// Validate URL once here so errors are clear.
-	if _, err := url.Parse(c.ServerURL); err != nil {
-		return nil, fmt.Errorf("bad server url: %w", err)
-	}
-	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, c.ServerURL+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -145,7 +146,7 @@ func decodeResult(resp *http.Response) (core.SyncResult, error) {
 		return core.SyncResult{}, fmt.Errorf("sync failed: %s (%s)", resp.Status, bytes.TrimSpace(b))
 	}
 	var res core.SyncResult
-	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+	if err := json.NewDecoder(limitedBody(resp.Body)).Decode(&res); err != nil {
 		return core.SyncResult{}, fmt.Errorf("sync decode: %w", err)
 	}
 	return res, nil

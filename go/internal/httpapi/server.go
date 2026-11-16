@@ -112,13 +112,9 @@ func Start(c *core.GinapseCore, cfg Config, sched scheduler) error {
 			for {
 				select {
 				case <-t.C:
-					res, err := c.RunDecayJob()
-					if err != nil {
-						fmt.Fprintln(os.Stderr, "[ginapse/decay]", err)
-						continue
-					}
-					fmt.Fprintf(os.Stderr, "[ginapse/decay] updated=%d archived=%d skipped=%d\n",
-						res.Updated, res.Archived, res.Skipped)
+					// Panic containment: this goroutine has no supervisor —
+					// a panic in RunDecayJob would kill the whole server.
+					runDecaySafely(c)
 				case <-decayStop:
 					return
 				}
@@ -161,6 +157,23 @@ func Start(c *core.GinapseCore, cfg Config, sched scheduler) error {
 // ─────────────────────────────────────────────
 // Middleware — CORS (agents may be on different origins)
 // ─────────────────────────────────────────────
+
+// runDecaySafely — one decay tick with panic + error containment (logged
+// to stderr; the ticker keeps ticking).
+func runDecaySafely(c *core.GinapseCore) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "[ginapse/decay] panic recovered: %v\n%s", r, debug.Stack())
+		}
+	}()
+	res, err := c.RunDecayJob()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "[ginapse/decay]", err)
+		return
+	}
+	fmt.Fprintf(os.Stderr, "[ginapse/decay] updated=%d archived=%d skipped=%d\n",
+		res.Updated, res.Archived, res.Skipped)
+}
 
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

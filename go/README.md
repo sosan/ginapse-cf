@@ -13,8 +13,13 @@ aparte). Fase 3 completa: `serve` HTTP (REST `/api/*` + MCP SSE `/mcp` +
 vida — decay Ebbinghaus (`/api/decay`), session keep-alive
 (`/api/sessions/keep-alive`), compaction de proyecto/sesión con extracción de
 memorias, `mem_session_end` en forma objeto (compress) y working memory
-in-memory (`internal/workingmem`). Pendiente: CLI subcomandos + sync
-(Fase 5), eval + release (Fase 6).
+in-memory (`internal/workingmem`); CLI subcomandos + sync (Fase 5) y la
+capa cognitiva v0.5 completas: ProjectTopology (PageRank room-level con
+fallback por frecuencia, hubs/orphans/gaps, clusters de contradicción,
+topic evolution + stale beliefs), MemoryNavigator (questions estructurales
+free-text) y GraphEnrichmentPipeline (rescore de relaciones INFERRED,
+extracción retroactiva de rationale, re-embed con detección de drift).
+Pendiente: eval + release (Fase 6).
 
 ## Layout previsto
 
@@ -46,8 +51,11 @@ ginapse search "query" [--project p] [--limit n] [--detail L1] [--flat]
 ginapse stats [--project p]            # StoreStats como JSON
 ginapse decay                          # RunDecayJob ahora (serve tiene el ticker)
 ginapse doctor <project>               # informe de salud del proyecto
+ginapse doctor <project> --fix         # re-embeda vectores con dims legacy (extensión Go)
 ginapse compact <project> [--threshold n]  # pipeline de compactación (extensión Go)
 ginapse sync [sync|push|pull|status]   # sync bidireccional con un peer cloud
+ginapse navigate <project> "pregunta" [--target id] [--refresh]  # v0.5 navigator (extensión Go)
+ginapse enrich <project> <rescore_relations|extract_rationale|refresh_topology|re_embed> [--rate n]  # v0.5 (extensión Go)
 ginapse version
 ```
 

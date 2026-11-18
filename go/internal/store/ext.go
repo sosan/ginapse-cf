@@ -89,6 +89,11 @@ func (s *Store) EnsureProdSchema() error {
 	adds := []struct{ col, ddl string }{
 		{"pinned", "ALTER TABLE observations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"},
 		{"saliency", "ALTER TABLE observations ADD COLUMN saliency REAL NOT NULL DEFAULT 0.5"},
+		// v0.5 cognitive architecture (topology / enrichment).
+		{"relation_degree", "ALTER TABLE observations ADD COLUMN relation_degree INTEGER NOT NULL DEFAULT 0"},
+		{"contradiction_count", "ALTER TABLE observations ADD COLUMN contradiction_count INTEGER NOT NULL DEFAULT 0"},
+		{"project_centrality", "ALTER TABLE observations ADD COLUMN project_centrality REAL NOT NULL DEFAULT 0"},
+		{"evidence_count", "ALTER TABLE observations ADD COLUMN evidence_count INTEGER NOT NULL DEFAULT 0"},
 	}
 	for _, a := range adds {
 		var one int64

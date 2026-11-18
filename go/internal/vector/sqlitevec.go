@@ -103,6 +103,72 @@ func (sv *SQLiteVec) load() error {
 
 func (sv *SQLiteVec) Close() error { return sv.db.Close() }
 
+// vectorMetaSchema — embedder version stamping for drift detection
+// (TS: LanceDBStore.embedderVersion).
+const vectorMetaSchema = `
+CREATE TABLE IF NOT EXISTS vector_meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+)`
+
+// ensureMeta — create the meta table lazily (SQLiteVec may be opened on a
+// DB that predates it).
+func (sv *SQLiteVec) ensureMeta() error {
+	_, err := sv.db.Exec(vectorMetaSchema)
+	return err
+}
+
+// EmbedderVersion — the model id that produced the stored vectors
+// ("" if never stamped).
+func (sv *SQLiteVec) EmbedderVersion() (string, error) {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if err := sv.ensureMeta(); err != nil {
+		return "", err
+	}
+	var v string
+	err := sv.db.QueryRow(`SELECT value FROM vector_meta WHERE key = 'embedder'`).Scan(&v)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return v, err
+}
+
+// SetEmbedderVersion — stamp the current embedder after a (re)build.
+func (sv *SQLiteVec) SetEmbedderVersion(version string) error {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	if err := sv.ensureMeta(); err != nil {
+		return err
+	}
+	_, err := sv.db.Exec(`
+		INSERT INTO vector_meta (key, value) VALUES ('embedder', ?)
+		ON CONFLICT(key) DO UPDATE SET value = excluded.value`, version)
+	return err
+}
+
+// StaleDimsIDs — ids whose stored vectors use dims ≠ currentDims (legacy
+// 256d hash vectors under a 384d FastEmbed, e.g.). Implements the core
+// StaleDimsProbe optional interface; doctor uses it to offer re-embedding.
+func (sv *SQLiteVec) StaleDimsIDs(currentDims int64) ([]string, error) {
+	sv.mu.Lock()
+	defer sv.mu.Unlock()
+	rows, err := sv.db.Query(`SELECT DISTINCT id FROM vectors WHERE dims != ?`, currentDims)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // Len — total live vectors across all indexes.
 func (sv *SQLiteVec) Len() int {
 	sv.mu.Lock()

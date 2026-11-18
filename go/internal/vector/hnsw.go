@@ -75,6 +75,12 @@ func (h *HNSW) insertLocked(id string, vec []float32) {
 		_ = old // replaced below; tombstone filters stale links
 	}
 	lvl := randomLevel(h.rng)
+	// Replacing the entry node with a lower-level draw would break the
+	// zoom-in invariant (entry.level == maxLevel) and panic on cur.links[l].
+	// Keep the fresh node at least at the current maxLevel in that case.
+	if id == h.entry && lvl < h.maxLevel {
+		lvl = h.maxLevel
+	}
 	n := &hnswNode{id: id, vec: vec, level: lvl, links: make([][]string, lvl+1)}
 	h.nodes[id] = n
 	delete(h.tomb, id)

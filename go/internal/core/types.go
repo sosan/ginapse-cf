@@ -42,6 +42,15 @@ type Observation struct {
 	// `pinned: undefined`, which JSON.stringify omits — json:"-" mirrors
 	// that exactly. Used by the decay job / compaction immunity in prod.
 	Pinned bool `json:"-"`
+
+	// v0.5 cognitive-architecture columns (prod-only, EnsureProdSchema):
+	// same json:"-" treatment as Pinned — TS local rows carry undefined for
+	// all of them, so the wire shape stays byte-identical.
+	Saliency           float64 `json:"-"`
+	RelationDegree     int64   `json:"-"`
+	ContradictionCount int64   `json:"-"`
+	ProjectCentrality  float64 `json:"-"`
+	EvidenceCount      int64   `json:"-"`
 }
 
 type ObsType = string

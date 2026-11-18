@@ -85,6 +85,9 @@ type obsScanner struct {
 	verbatim, topicKey, room, agent, promptCtx, supersededBy sql.NullString
 	archivedAt, lastSeenAt, deletedAt                        sql.NullInt64
 	pinned                                                   sql.NullInt64
+	saliency                                                 sql.NullFloat64
+	relationDegree, contradictionCount, evidenceCount        sql.NullInt64
+	projectCentrality                                        sql.NullFloat64
 }
 
 func (sc *obsScanner) dest(cols []string) []any {
@@ -100,6 +103,12 @@ func (sc *obsScanner) dest(cols []string) []any {
 		"last_seen_at": &sc.lastSeenAt, "deleted_at": &sc.deletedAt,
 		"created_at": &sc.o.CreatedAt, "updated_at": &sc.o.UpdatedAt,
 		"pinned": &sc.pinned,
+		// v0.5 prod-only columns (present only after EnsureProdSchema).
+		"saliency":            &sc.saliency,
+		"relation_degree":     &sc.relationDegree,
+		"contradiction_count": &sc.contradictionCount,
+		"project_centrality":  &sc.projectCentrality,
+		"evidence_count":      &sc.evidenceCount,
 	}
 	dest := make([]any, len(cols))
 	for i, c := range cols {
@@ -133,6 +142,21 @@ func (sc *obsScanner) finalize() core.Observation {
 		sc.o.DeletedAt = &v
 	}
 	sc.o.Pinned = sc.pinned.Valid && sc.pinned.Int64 != 0
+	if sc.saliency.Valid {
+		sc.o.Saliency = sc.saliency.Float64
+	}
+	if sc.relationDegree.Valid {
+		sc.o.RelationDegree = sc.relationDegree.Int64
+	}
+	if sc.contradictionCount.Valid {
+		sc.o.ContradictionCount = sc.contradictionCount.Int64
+	}
+	if sc.projectCentrality.Valid {
+		sc.o.ProjectCentrality = sc.projectCentrality.Float64
+	}
+	if sc.evidenceCount.Valid {
+		sc.o.EvidenceCount = sc.evidenceCount.Int64
+	}
 	return sc.o
 }
 

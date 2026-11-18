@@ -35,6 +35,10 @@ type GinapseCore struct {
 	graphRetriever *GraphRetriever
 	compaction     *ProjectCompaction
 
+	topology   *ProjectTopology
+	enrichment *GraphEnrichmentPipeline
+	navigator  *MemoryNavigator
+
 	workingMemory  WorkingMemoryPort
 	intentAnalyzer IntentAnalyzer
 }
@@ -60,6 +64,9 @@ func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler S
 		compaction:     NewProjectCompaction(store, vectors, embedder),
 		intentAnalyzer: IntentAnalyzer{},
 	}
+	c.topology = NewProjectTopology(store)
+	c.enrichment = NewGraphEnrichmentPipeline(store, vectors, embedder, c.topology)
+	c.navigator = NewMemoryNavigator(store, c.topology)
 	if len(workingMemory) > 0 {
 		c.workingMemory = workingMemory[0]
 	}
@@ -1110,6 +1117,17 @@ func (c *GinapseCore) MemDoctor(project string) (DoctorResult, error) {
 		issues = append(issues, "No relations detected — graph layer inactive")
 	}
 
+	// v0.5 extension: vectors stored under legacy embedder dimensions (e.g.
+	// 256d hash vectors after switching to 384d FastEmbed) silently degrade
+	// recall. Only surfaces when the vector store implements StaleDimsProbe
+	// (the fixture stub does not → fixture-mode output untouched).
+	if probe, ok := c.vectors.(StaleDimsProbe); ok {
+		staleIDs, err := probe.StaleDimsIDs(c.embedder.Dims())
+		if err == nil && len(staleIDs) > 0 {
+			issues = append(issues, fmt.Sprintf("%d vector(s) use legacy dimensions — run `doctor %s --fix` to re-embed", len(staleIDs), project))
+		}
+	}
+
 	status := "healthy"
 	if len(issues) > 0 {
 		status = "warnings"
@@ -1122,6 +1140,77 @@ func (c *GinapseCore) MemDoctor(project string) (DoctorResult, error) {
 		Embedder:         c.embedder.ModelID(),
 		HasRecentSession: len(recent) > 0,
 	}, nil
+}
+
+// DoctorFixResult — Go extension: outcome of doctor --fix.
+type DoctorFixResult struct {
+	ReEmbedded int      `json:"re_embedded"`
+	Failed     int      `json:"failed"`
+	Errors     []string `json:"errors"`
+}
+
+// MemDoctorFix — Go extension (CLI `doctor <project> --fix`): re-embed every
+// observation whose stored vectors use legacy dimensions. Insert replaces
+// old-dims rows (SQLiteVec), then the embedder version is re-stamped so the
+// drift detector goes quiet. No-op when the store has no stale dims.
+func (c *GinapseCore) MemDoctorFix(project string) (DoctorFixResult, error) {
+	res := DoctorFixResult{Errors: []string{}}
+	probe, ok := c.vectors.(StaleDimsProbe)
+	if !ok {
+		return res, nil // nothing to probe (fixture stub / file store)
+	}
+	staleIDs, err := probe.StaleDimsIDs(c.embedder.Dims())
+	if err != nil {
+		return res, err
+	}
+	if len(staleIDs) == 0 {
+		return res, nil
+	}
+
+	for _, id := range staleIDs {
+		obs, found, err := c.store.GetByID(id)
+		if err != nil {
+			return res, err
+		}
+		if !found {
+			continue // vector row without a live observation — Insert refresh below can't run
+		}
+		emb, err := c.embedder.Embed(&obs)
+		if err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
+		if err := c.vectors.Insert(obs.ID, emb); err != nil {
+			res.Failed++
+			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", id, err))
+			continue
+		}
+		res.ReEmbedded++
+	}
+
+	// Re-stamp the embedder version so re_embed / doctor stop flagging drift.
+	if meta, ok := c.vectors.(VectorMeta); ok {
+		if res.Failed == 0 {
+			_ = meta.SetEmbedderVersion(c.embedder.ModelID())
+		}
+	}
+	return res, nil
+}
+
+// ────────────────────────────────────────────
+// v0.5 — MemoryNavigator + GraphEnrichmentPipeline (core-method parity
+// with TS; surfaced in Go via CLI subcommands `navigate` / `enrich`).
+// ────────────────────────────────────────────
+
+// MemNavigate — TS mem_navigate(project, question, opts).
+func (c *GinapseCore) MemNavigate(project, question string, opts NavigateOpts) (*NavigatorResult, error) {
+	return c.navigator.Ask(project, question, opts)
+}
+
+// MemEnrich — TS mem_enrich(project, type, ratePerSec).
+func (c *GinapseCore) MemEnrich(project string, jobType EnrichmentJobType, ratePerSec float64) (EnrichmentJob, error) {
+	return c.enrichment.RunJob(project, jobType, ratePerSec)
 }
 
 // ────────────────────────────────────────────

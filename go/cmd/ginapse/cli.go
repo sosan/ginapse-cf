@@ -87,12 +87,27 @@ func runDecay(args []string, c *core.GinapseCore) error {
 	return nil
 }
 
-// runDoctor — ginapse doctor <project>
+// runDoctor — ginapse doctor <project> [--fix]
 func runDoctor(args []string, c *core.GinapseCore) error {
-	if len(args) == 0 {
-		return fmt.Errorf("usage: ginapse doctor <project>")
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fix := fs.Bool("fix", false, "re-embed vectors stored under legacy dimensions")
+	if err := fs.Parse(args); err != nil {
+		return err
 	}
-	res, err := c.MemDoctor(args[0])
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return fmt.Errorf("usage: ginapse doctor <project> [--fix]")
+	}
+	if *fix {
+		res, err := c.MemDoctorFix(rest[0])
+		if err != nil {
+			return err
+		}
+		jsOut(res)
+		return nil
+	}
+	res, err := c.MemDoctor(rest[0])
 	if err != nil {
 		return err
 	}
@@ -114,6 +129,52 @@ func runCompact(args []string, c *core.GinapseCore) error {
 		return fmt.Errorf("usage: ginapse compact <project> [--threshold n]")
 	}
 	res, err := c.MaybeCompactProject(rest[0], core.CompactionOptions{Threshold: intPtr(*threshold)})
+	if err != nil {
+		return err
+	}
+	jsOut(res)
+	return nil
+}
+
+// runNavigate — ginapse navigate <project> "question" [--target id] [--refresh]
+// (Go extension: TS exposes mem_navigate only as a core method).
+func runNavigate(args []string, c *core.GinapseCore) error {
+	fs := flag.NewFlagSet("navigate", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	target := fs.String("target", "", "observation id to trace for \"why?\" questions")
+	refresh := fs.Bool("refresh", false, "force topology recompute")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 2 {
+		return fmt.Errorf("usage: ginapse navigate <project> \"question\" [--target id] [--refresh]")
+	}
+	res, err := c.MemNavigate(rest[0], strings.Join(rest[1:], " "), core.NavigateOpts{
+		Target:  *target,
+		Refresh: *refresh,
+	})
+	if err != nil {
+		return err
+	}
+	jsOut(res)
+	return nil
+}
+
+// runEnrich — ginapse enrich <project> <type> [--rate n] (Go extension:
+// TS exposes mem_enrich only as a core method).
+func runEnrich(args []string, c *core.GinapseCore) error {
+	fs := flag.NewFlagSet("enrich", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	rate := fs.Float64("rate", 5, "re-embed rate limit (inserts/sec)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) < 2 {
+		return fmt.Errorf("usage: ginapse enrich <project> <rescore_relations|extract_rationale|refresh_topology|re_embed> [--rate n]")
+	}
+	res, err := c.MemEnrich(rest[0], rest[1], *rate)
 	if err != nil {
 		return err
 	}

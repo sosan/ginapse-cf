@@ -82,7 +82,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "[ginapse-go] serve error:", err)
 			os.Exit(1)
 		}
-	case "search", "stats", "decay", "doctor", "compact", "sync":
+	case "search", "stats", "decay", "doctor", "compact", "sync", "navigate", "enrich":
 		rest := os.Args[2:]
 		c, st, asched, err := buildProdCore()
 		if err != nil {
@@ -107,6 +107,10 @@ func main() {
 			cerr = runCompact(rest, c)
 		case "sync":
 			cerr = runSync(rest, st, c)
+		case "navigate":
+			cerr = runNavigate(rest, c)
+		case "enrich":
+			cerr = runEnrich(rest, c)
 		}
 		if cerr != nil {
 			fmt.Fprintln(os.Stderr, "[ginapse-go]", cmd, "error:", cerr)
@@ -116,7 +120,7 @@ func main() {
 		fmt.Println("ginapse-go", version)
 	default:
 		fmt.Fprintln(os.Stderr, "[ginapse-go] unknown command:", cmd)
-		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|version]")
+		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|navigate|enrich|version]")
 		os.Exit(1)
 	}
 }

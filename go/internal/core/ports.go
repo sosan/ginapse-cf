@@ -56,6 +56,21 @@ type Embedder interface {
 	Dims() int64
 }
 
+// VectorMeta — optional capability of a durable vector store: embedder
+// version stamping for drift detection (TS LanceDBStore.embedderVersion;
+// enrichment re_embed only acts when the stored version ≠ current).
+type VectorMeta interface {
+	EmbedderVersion() (string, error)
+	SetEmbedderVersion(version string) error
+}
+
+// StaleDimsProbe — optional capability: list observation ids whose stored
+// vectors use dims ≠ currentDims (legacy 256d hash vectors under a 384d
+// FastEmbed). Doctor uses it to surface and repair degraded recall.
+type StaleDimsProbe interface {
+	StaleDimsIDs(currentDims int64) ([]string, error)
+}
+
 // Scheduler — IScheduler (inline synchronous in this port).
 type Scheduler interface {
 	Schedule(fn func() error)

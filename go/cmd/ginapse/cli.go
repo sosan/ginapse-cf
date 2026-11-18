@@ -10,6 +10,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -89,17 +90,21 @@ func runDecay(args []string, c *core.GinapseCore) error {
 
 // runDoctor — ginapse doctor <project> [--fix]
 func runDoctor(args []string, c *core.GinapseCore) error {
-	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	fix := fs.Bool("fix", false, "re-embed vectors stored under legacy dimensions")
-	if err := fs.Parse(args); err != nil {
-		return err
+	// flag.Parse stops at the first positional, so pull --fix out manually
+	// to accept both `doctor --fix p` and `doctor p --fix`.
+	var rest []string
+	fix := false
+	for _, a := range args {
+		if a == "--fix" || a == "-fix" {
+			fix = true
+			continue
+		}
+		rest = append(rest, a)
 	}
-	rest := fs.Args()
 	if len(rest) == 0 {
 		return fmt.Errorf("usage: ginapse doctor <project> [--fix]")
 	}
-	if *fix {
+	if fix {
 		res, err := c.MemDoctorFix(rest[0])
 		if err != nil {
 			return err
@@ -139,20 +144,31 @@ func runCompact(args []string, c *core.GinapseCore) error {
 // runNavigate — ginapse navigate <project> "question" [--target id] [--refresh]
 // (Go extension: TS exposes mem_navigate only as a core method).
 func runNavigate(args []string, c *core.GinapseCore) error {
-	fs := flag.NewFlagSet("navigate", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	target := fs.String("target", "", "observation id to trace for \"why?\" questions")
-	refresh := fs.Bool("refresh", false, "force topology recompute")
-	if err := fs.Parse(args); err != nil {
-		return err
+	// Manual flag scan: flag.Parse stops at the first positional, and both
+	// `navigate p q --target id` and `navigate --target id p q` must work.
+	var rest []string
+	target := ""
+	refresh := false
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--target", "-target":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--target needs a value")
+			}
+			i++
+			target = args[i]
+		case "--refresh", "-refresh":
+			refresh = true
+		default:
+			rest = append(rest, a)
+		}
 	}
-	rest := fs.Args()
 	if len(rest) < 2 {
 		return fmt.Errorf("usage: ginapse navigate <project> \"question\" [--target id] [--refresh]")
 	}
 	res, err := c.MemNavigate(rest[0], strings.Join(rest[1:], " "), core.NavigateOpts{
-		Target:  *target,
-		Refresh: *refresh,
+		Target:  target,
+		Refresh: refresh,
 	})
 	if err != nil {
 		return err
@@ -164,17 +180,28 @@ func runNavigate(args []string, c *core.GinapseCore) error {
 // runEnrich — ginapse enrich <project> <type> [--rate n] (Go extension:
 // TS exposes mem_enrich only as a core method).
 func runEnrich(args []string, c *core.GinapseCore) error {
-	fs := flag.NewFlagSet("enrich", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	rate := fs.Float64("rate", 5, "re-embed rate limit (inserts/sec)")
-	if err := fs.Parse(args); err != nil {
-		return err
+	var rest []string
+	rate := 5.0
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--rate", "-rate":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--rate needs a value")
+			}
+			i++
+			v, err := strconv.ParseFloat(args[i], 64)
+			if err != nil {
+				return fmt.Errorf("--rate: %w", err)
+			}
+			rate = v
+		default:
+			rest = append(rest, a)
+		}
 	}
-	rest := fs.Args()
 	if len(rest) < 2 {
 		return fmt.Errorf("usage: ginapse enrich <project> <rescore_relations|extract_rationale|refresh_topology|re_embed> [--rate n]")
 	}
-	res, err := c.MemEnrich(rest[0], rest[1], *rate)
+	res, err := c.MemEnrich(rest[0], rest[1], rate)
 	if err != nil {
 		return err
 	}

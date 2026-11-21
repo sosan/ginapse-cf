@@ -10,14 +10,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
+	core "ginapse-go/internal/core"
+	"ginapse-go/internal/eval"
 	mcpserver "ginapse-go/internal/mcp"
 	storepkg "ginapse-go/internal/store"
-
-	core "ginapse-go/internal/core"
 	syncpkg "ginapse-go/internal/syncpkg"
 )
 
@@ -208,6 +209,127 @@ func runEnrich(args []string, c *core.GinapseCore) error {
 	jsOut(res)
 	return nil
 }
+
+// runEval — ginapse eval [project]: port of src/eval/index.ts runEvalCLI —
+// R@5/R@10 for fts5_only, semantic, hybrid_v4 over a dataset generated from
+// the store's own observations.
+func runEval(args []string, c *core.GinapseCore) error {
+	project := ""
+	if len(args) > 0 {
+		project = args[0]
+	}
+	st := c.Store()
+	vecs := c.Vectors()
+	emb := c.Embedder()
+
+	strategies := map[string]eval.SearchStrategy{
+		"fts5_only": func(query, proj string) ([]core.SearchResult, error) {
+			p := proj
+			return st.Search(query, core.SearchOpts{Project: &p, Limit: 10})
+		},
+		"semantic": func(query, _ string) ([]core.SearchResult, error) {
+			e, err := emb.EmbedQuery(query, nil)
+			if err != nil {
+				return nil, err
+			}
+			matches, err := vecs.Query(e, "drawer", 10, 0, false)
+			if err != nil {
+				return nil, err
+			}
+			out := make([]core.SearchResult, 0, len(matches))
+			for _, m := range matches {
+				out = append(out, core.SearchResult{
+					Obs:     core.Observation{ID: m.ID},
+					Score:   m.Score,
+					Sources: []string{"semantic"},
+				})
+			}
+			return out, nil
+		},
+		"hybrid_v4": func(query, proj string) ([]core.SearchResult, error) {
+			e, err := emb.EmbedQuery(query, nil)
+			if err != nil {
+				return nil, err
+			}
+			var p *string
+			if proj != "" {
+				p = &proj
+			}
+			res, err := core.HybridV4(core.HybridV4Input{
+				Query: query, QueryEmbedding: e, Project: p,
+				Store: st, Vectors: vecs, Limit: 10,
+				Now: func() int64 { return time.Now().UnixMilli() },
+			})
+			if err != nil {
+				return nil, err
+			}
+			out := make([]core.SearchResult, 0, len(res))
+			for _, r := range res {
+				out = append(out, core.SearchResult{
+					Obs:     r.Obs,
+					Score:   r.Score,
+					Excerpt: core.BuildExcerpt(r.Obs.Content, 150),
+					Sources: r.Sources,
+				})
+			}
+			return out, nil
+		},
+	}
+
+	ev := &eval.Evaluator{}
+	fmt.Fprintln(os.Stderr, "[eval] Generating dataset...")
+	dataset, err := ev.GenerateDataset(st, eval.EvalDatasetOpts{Embedder: emb.ModelID()})
+	if err != nil {
+		return err
+	}
+	if project != "" {
+		filtered := dataset.Questions[:0]
+		for _, q := range dataset.Questions {
+			if q.Project == project {
+				filtered = append(filtered, q)
+			}
+		}
+		dataset.Questions = filtered
+	}
+	fmt.Fprintf(os.Stderr, "[eval] Running %d strategies on %d questions...\n\n", len(strategies), len(dataset.Questions))
+
+	results := ev.Run(dataset, strategies)
+	comparison := ev.Compare(results)
+	fmt.Println(comparison.Summary)
+	fmt.Println("\nBy type (R@5):")
+	types := map[string]bool{}
+	for _, r := range results {
+		for t := range r.ByType {
+			types[t] = true
+		}
+	}
+	sortedTypes := make([]string, 0, len(types))
+	for t := range types {
+		sortedTypes = append(sortedTypes, t)
+	}
+	sort.Strings(sortedTypes)
+	for _, t := range sortedTypes {
+		row := ""
+		for _, r := range results {
+			name := r.Strategy
+			if len(name) > 12 {
+				name = name[:12]
+			}
+			row += fmt.Sprintf("  %s:%s", padEnd(name, 12), pctStr(r.ByType[t]))
+		}
+		fmt.Printf("  %s %s\n", padEnd(t, 14), row)
+	}
+	return nil
+}
+
+func padEnd(s string, n int) string {
+	for len(s) < n {
+		s += " "
+	}
+	return s
+}
+
+func pctStr(n float64) string { return fmt.Sprintf("%.1f%%", n*100) }
 
 // runSync — port of src/sync/cli.ts: sync|push|pull|status against a cloud
 // peer. ENGRAM_CLOUD_URL + GINAPSE_TOKEN; JSONVEC_URL selects the vector

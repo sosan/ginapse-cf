@@ -1,3 +1,5 @@
+//go:build cgo
+
 // Package embedder — FastEmbed: in-process ONNX embeddings, no external
 // server. Replaces the Ollama HTTP embedder (GINAPSE_EMBEDDER=fastembed,
 // the default) so the binary never needs a separate daemon.

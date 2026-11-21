@@ -239,3 +239,18 @@ Nota: el embedder FastEmbed (ONNX) requiere CGO. En binarios estáticos
 (`CGO_ENABLED=0`) `NewFastEmbed` falla y el binario degrada a hash con
 warning en stderr; usa `GINAPSE_EMBEDDER=ollama` o un build con CGO para
 embeddings semánticos reales.
+
+## Decision engine (Fase 7, Go-only)
+
+```
+ginapse decide <project> <task> "query" [--candidate id]...
+# tasks: classify_intent | rank_candidates | detect_relation | dedup | classify_ingest
+```
+
+Decisiones tipadas con probabilidades (`label`, `confidence`, `scores`).
+Engine default: heurística local (`internal/decision`, determinista).
+Opt-in cloud: `GINAPSE_DECISIONS=jev GINAPSE_JEV_URL=... GINAPSE_JEV_KEY=...`
+
+Guardarraíles: los candidatos con privacy `session`/`redacted` nunca se
+envían fuera del binario (el adapter Jev rechaza la llamada antes de
+cualquier HTTP); Jev nunca está en el critical path.

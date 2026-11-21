@@ -56,6 +56,7 @@ ginapse compact <project> [--threshold n]  # pipeline de compactación (extensi�
 ginapse sync [sync|push|pull|status]   # sync bidireccional con un peer cloud
 ginapse navigate <project> "pregunta" [--target id] [--refresh]  # v0.5 navigator (extensión Go)
 ginapse enrich <project> <rescore_relations|extract_rationale|refresh_topology|re_embed> [--rate n]  # v0.5 (extensión Go)
+ginapse eval [project]                 # R@5/R@10 por estrategia (fts5/semantic/hybrid_v4)
 ginapse version
 ```
 
@@ -224,3 +225,17 @@ tools MCP y diff canónico de outputs. Ver `tests/parity/README.md`.
 En Fase 0 el binario no implementaba MCP todavía. Ahora el binario responde
 initialize y los 32 casos del contrato pasan en verde (bugs de TS replicados:
 el error `unknown special query` de las búsquedas es parte del expected).
+
+## Release
+
+```
+make release VERSION=0.7.0-go
+```
+
+Genera binarios estáticos (`CGO_ENABLED=0`, `-ldflags "-s -w"`) en `dist/`:
+linux/amd64+arm64, darwin/amd64+arm64, windows/amd64, más `SHA256SUMS`.
+
+Nota: el embedder FastEmbed (ONNX) requiere CGO. En binarios estáticos
+(`CGO_ENABLED=0`) `NewFastEmbed` falla y el binario degrada a hash con
+warning en stderr; usa `GINAPSE_EMBEDDER=ollama` o un build con CGO para
+embeddings semánticos reales.

@@ -588,3 +588,27 @@ func TestDoctorFixLegacyDims(t *testing.T) {
 		}
 	}
 }
+
+// ── Fase 7: MemDecide (decision engine, heuristic default) ──
+
+func TestMemDecideHeuristic(t *testing.T) {
+	st := newProdStore(t)
+	saveObs(t, st, "c1", "p", "roomA", "sqlite WAL checkpoint tuning", 1000)
+	saveObs(t, st, "c2", "p", "roomA", "cooking recipes for dinner", 1001)
+
+	c := core.NewGinapseCore(st, stub.NewStubVectorStore(), stub.DeterministicEmbedder{}, stub.StableScheduler{})
+	if c.DecisionEngine().Name() != "heuristic" {
+		t.Fatalf("default engine = %q", c.DecisionEngine().Name())
+	}
+	d, err := c.MemDecide("p", "rank_candidates", "sqlite WAL checkpoint", []string{"c1", "c2"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Label != "c1" || d.Engine != "heuristic" {
+		t.Fatalf("decision = %+v", d)
+	}
+	// Unknown candidate → error.
+	if _, err := c.MemDecide("p", "rank_candidates", "q", []string{"nope"}); err == nil {
+		t.Fatal("expected error for missing candidate")
+	}
+}

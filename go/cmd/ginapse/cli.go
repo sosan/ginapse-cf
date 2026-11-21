@@ -16,6 +16,7 @@ import (
 	"time"
 
 	core "ginapse-go/internal/core"
+	"ginapse-go/internal/decision"
 	"ginapse-go/internal/eval"
 	mcpserver "ginapse-go/internal/mcp"
 	storepkg "ginapse-go/internal/store"
@@ -330,6 +331,35 @@ func padEnd(s string, n int) string {
 }
 
 func pctStr(n float64) string { return fmt.Sprintf("%.1f%%", n*100) }
+
+// runDecide — ginapse decide <project> <task> "query" [--candidate id]...
+// Fase 7 (Go-only): typed decision via the active engine (heuristic default,
+// jev only with GINAPSE_DECISIONS=jev).
+func runDecide(args []string, c *core.GinapseCore) error {
+	var rest []string
+	var candidates []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; a {
+		case "--candidate", "-candidate":
+			if i+1 >= len(args) {
+				return fmt.Errorf("--candidate needs a value")
+			}
+			i++
+			candidates = append(candidates, args[i])
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) < 3 {
+		return fmt.Errorf("usage: ginapse decide <project> <classify_intent|rank_candidates|detect_relation|dedup|classify_ingest> \"query\" [--candidate id]...")
+	}
+	res, err := c.MemDecide(rest[0], decision.Task(rest[1]), strings.Join(rest[2:], " "), candidates)
+	if err != nil {
+		return err
+	}
+	jsOut(res)
+	return nil
+}
 
 // runSync — port of src/sync/cli.ts: sync|push|pull|status against a cloud
 // peer. ENGRAM_CLOUD_URL + GINAPSE_TOKEN; JSONVEC_URL selects the vector

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 
+	"ginapse-go/internal/decision"
 	"ginapse-go/internal/workingmem"
 )
 
@@ -41,6 +42,8 @@ type GinapseCore struct {
 
 	workingMemory  WorkingMemoryPort
 	intentAnalyzer IntentAnalyzer
+
+	decisionEngine decision.Engine
 }
 
 // WorkingMemoryPort — TS IWorkingMemory (working-memory.ts), aliased from
@@ -67,6 +70,9 @@ func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler S
 	c.topology = NewProjectTopology(store)
 	c.enrichment = NewGraphEnrichmentPipeline(store, vectors, embedder, c.topology)
 	c.navigator = NewMemoryNavigator(store, c.topology)
+	// Fase 7: decision engine defaults to the local heuristic (guardrail 2);
+	// the CLI may swap in Jev via SetDecisionEngine when GINAPSE_DECISIONS=jev.
+	c.decisionEngine = decision.HeuristicDecisionEngine{}
 	if len(workingMemory) > 0 {
 		c.workingMemory = workingMemory[0]
 	}
@@ -1211,6 +1217,40 @@ func (c *GinapseCore) MemNavigate(project, question string, opts NavigateOpts) (
 // MemEnrich — TS mem_enrich(project, type, ratePerSec).
 func (c *GinapseCore) MemEnrich(project string, jobType EnrichmentJobType, ratePerSec float64) (EnrichmentJob, error) {
 	return c.enrichment.RunJob(project, jobType, ratePerSec)
+}
+
+// ────────────────────────────────────────────
+// Fase 7 — IDecisionEngine (Go-only extension; TS has no equivalent).
+// ────────────────────────────────────────────
+
+// SetDecisionEngine — swap the decision engine (CLI: GINAPSE_DECISIONS=jev).
+func (c *GinapseCore) SetDecisionEngine(e decision.Engine) { c.decisionEngine = e }
+
+// DecisionEngine — the active engine.
+func (c *GinapseCore) DecisionEngine() decision.Engine { return c.decisionEngine }
+
+// MemDecide — run a typed decision over store-backed candidates. Candidates
+// are hydrated from the store so their privacy tier is enforced by the
+// engine (guardrail 1: session/redacted never leave the binary via Jev).
+func (c *GinapseCore) MemDecide(project string, task decision.Task, query string, candidateIDs []string) (decision.Decision, error) {
+	in := decision.Input{
+		Task:    task,
+		Query:   query,
+		Context: map[string]string{"project": project},
+	}
+	for _, id := range candidateIDs {
+		obs, ok, err := c.store.GetByID(id)
+		if err != nil {
+			return decision.Decision{}, err
+		}
+		if !ok {
+			return decision.Decision{}, fmt.Errorf("candidate %q not found", id)
+		}
+		in.Candidates = append(in.Candidates, decision.Candidate{
+			ID: obs.ID, Text: obs.Title + " " + obs.Content, Privacy: obs.Privacy,
+		})
+	}
+	return c.decisionEngine.Decide(in)
 }
 
 // ────────────────────────────────────────────

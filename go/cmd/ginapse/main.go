@@ -28,6 +28,7 @@ import (
 	"time"
 
 	core "ginapse-go/internal/core"
+	"ginapse-go/internal/decision"
 	embedderpkg "ginapse-go/internal/embedder"
 	"ginapse-go/internal/httpapi"
 	mcpserver "ginapse-go/internal/mcp"
@@ -82,7 +83,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "[ginapse-go] serve error:", err)
 			os.Exit(1)
 		}
-	case "search", "stats", "decay", "doctor", "compact", "sync", "navigate", "enrich", "eval":
+	case "search", "stats", "decay", "doctor", "compact", "sync", "navigate", "enrich", "eval", "decide":
 		rest := os.Args[2:]
 		c, st, asched, err := buildProdCore()
 		if err != nil {
@@ -113,6 +114,8 @@ func main() {
 			cerr = runEnrich(rest, c)
 		case "eval":
 			cerr = runEval(rest, c)
+		case "decide":
+			cerr = runDecide(rest, c)
 		}
 		if cerr != nil {
 			fmt.Fprintln(os.Stderr, "[ginapse-go]", cmd, "error:", cerr)
@@ -122,7 +125,7 @@ func main() {
 		fmt.Println("ginapse-go", version)
 	default:
 		fmt.Fprintln(os.Stderr, "[ginapse-go] unknown command:", cmd)
-		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|navigate|enrich|eval|version]")
+		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|navigate|enrich|eval|decide|version]")
 		os.Exit(1)
 	}
 }
@@ -217,7 +220,11 @@ func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncSchedul
 	// Working memory: TS local.ts injects InMemoryWorkingMemory as the 5th
 	// constructor arg; prod wiring mirrors that (fixture mode passes none).
 	wm := workingmem.New()
-	return core.NewGinapseCore(st, vectors, embedder, asched, wm), st, asched, nil
+	c := core.NewGinapseCore(st, vectors, embedder, asched, wm)
+	// Fase 7: decision engine from env (default heuristic; jev only when
+	// GINAPSE_DECISIONS=jev — guardrail 2).
+	c.SetDecisionEngine(decision.NewFromEnv())
+	return c, st, asched, nil
 }
 
 // runProdMCP — stdio MCP over the production wiring.

@@ -7,13 +7,9 @@
 # Start:
 #   docker compose -f docker/docker-compose.single-dc.yml up -d
 #
-# Apply migrations:
-#   docker compose -f docker/docker-compose.single-dc.yml \
-#     exec clickhouse clickhouse-client \
-#     --query "$(cat migrations/001_init_ch.sql)"
-#
-#   docker compose -f docker/docker-compose.single-dc.yml \
-#     exec scylla cqlsh -f /migrations/001_init_scylla.cql
+# Migrations are auto-applied on first start: ClickHouse via
+# docker/initdb-ch.sh (into $CLICKHOUSE_DB), ScyllaDB via the mounted
+# 001_init_scylla.cql (run manually: cqlsh -f /migrations/001_init_scylla.cql)
 #
 # Connect agent:
 #   MCP HTTP: http://YOUR_HOST:7437/mcp
@@ -22,7 +18,7 @@
 services:
   # ── ClickHouse — reads, FTS, vector search ──────────────────────
   clickhouse:
-    image: clickhouse/clickhouse-server:24-alpine
+    image: clickhouse/clickhouse-server:25.8-alpine
     container_name: ginapse-clickhouse
     restart: unless-stopped
     ports:
@@ -34,7 +30,8 @@ services:
       CLICKHOUSE_DB: ginapse
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      - ./migrations/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql
+      - ./initdb-ch.sh:/docker-entrypoint-initdb.d/00-initdb-ch.sh:ro
+      - ../migrations/other-engines:/docker-entrypoint-initdb.d/migrations:ro
     healthcheck:
       test:
         [
@@ -67,7 +64,7 @@ services:
       --developer-mode 1
     volumes:
       - scylla-data:/var/lib/scylla
-      - ./migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql
+      - ../migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql:ro
     healthcheck:
       test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
       interval: 30s

@@ -1,0 +1,692 @@
+-- ── file: 001_init_ch.sql ─────────────────────────────────────────────
+-- ─────────────────────────────────────────────────────────────────
+-- Ginapse schema — ClickHouse (self-hosted / VPS)
+-- Unifies IStore + IVectorStore in a single system
+--
+-- Requirements:
+--   ClickHouse >= 24.8 for the base schema.
+--   ClickHouse >= 25.8 (LTS) if you enable the optional vector_similarity
+--   ANN index on the vectors_* tables (see commented INDEX lines below).
+--   Verified against 24.10.2.80 and 25.8.33.6:
+--     - usearch(...) index type was REMOVED in 25.x — do not use it.
+--     - vector_similarity('hnsw','cosineDistance',<dims>) is GA in 25.8.
+--
+-- Run (multi-statement — clickhouse-client only; the HTTP interface accepts
+-- ONE statement per request):
+--   clickhouse-client --multiquery < migrations/other-engines/001_init_ch.sql
+--   clickhouse-client --database ginapse --multiquery < .../001_init_ch.sql
+--
+-- Notes:
+--   - ReplacingMergeTree dedups on the FULL ORDER BY key. observations is
+--     ORDER BY (project, id), so upserts by id really replace. ClickHouse
+--     has no UNIQUE constraint: the (topic_key, project, scope) upsert is
+--     enforced by the application (find-then-update), not the engine.
+--   - Mutable hot state (strength, access_count, last_accessed) lives in the
+--     row: every read updates means a re-INSERT of the whole row (content
+--     included). Acceptable at ginapse scale; if it hurts, split into an
+--     observation_state table ORDER BY (project, obs_id).
+-- ─────────────────────────────────────────────────────────────────
+
+-- ── Observations ──────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS observations
+(
+    id              String,
+    title           String CODEC(ZSTD(3)),
+    type            LowCardinality(String),
+    content         String CODEC(ZSTD(3)),
+    verbatim        String         DEFAULT '' CODEC(ZSTD(3)),
+    topic_key       String         DEFAULT '',
+    scope           LowCardinality(String)    DEFAULT 'project',
+    project         LowCardinality(String),
+    room            String         DEFAULT '',
+    session_id      String,
+    agent           LowCardinality(String)    DEFAULT '',
+    prompt_context  String         DEFAULT '' CODEC(ZSTD(3)),
+    privacy         LowCardinality(String)    DEFAULT 'public',
+    content_hash    String,
+
+    -- Decay state (Ebbinghaus)
+    strength        Float32        DEFAULT 1.0,
+    access_count    UInt32         DEFAULT 0,
+    last_accessed   Int64          DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    archived_at     Int64          DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),   -- 0 = not archived
+
+    -- Hygiene
+    duplicate_count UInt32         DEFAULT 0,
+    revision_count  UInt32         DEFAULT 0,
+    last_seen_at    Int64          DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    deleted_at      Int64          DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),   -- 0 = not deleted
+
+    created_at      Int64          CODEC(DoubleDelta, ZSTD(1)),
+    updated_at      Int64          CODEC(DoubleDelta, ZSTD(1)),
+
+    -- Cognitive / consolidation columns (parity with Postgres schema)
+    saliency        Float32        DEFAULT 0.5,
+    pinned          UInt8          DEFAULT 0,
+    relation_degree UInt32         DEFAULT 0,
+    contradiction_count UInt32     DEFAULT 0,
+    project_centrality Float32     DEFAULT 0,
+    evidence_count  UInt32         DEFAULT 1,
+    merged_from     String         DEFAULT '',
+    superseded_by   String         DEFAULT '',
+
+    CONSTRAINT chk_type    CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale'),
+    CONSTRAINT chk_scope   CHECK scope IN ('project','personal'),
+    CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted'),
+
+    -- ── Full-text search tokens (skip indexes, granule-level pre-filter) ──
+    INDEX idx_title_fts   title     TYPE tokenbf_v1(8192, 3, 0)  GRANULARITY 4,
+    INDEX idx_content_fts content   TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
+    INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0)  GRANULARITY 4,
+    INDEX idx_title_ngram title     TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
+
+    -- ── Lookup skip indexes (columns NOT in ORDER BY) ──────────────
+    INDEX idx_created  created_at  TYPE minmax GRANULARITY 1,
+    INDEX idx_obs_session session_id   TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_obs_hash  content_hash   TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_obs_topic topic_key      TYPE bloom_filter(0.01) GRANULARITY 1,
+    INDEX idx_obs_room  room           TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PRIMARY KEY (project, id)
+ORDER BY (project, id)
+SETTINGS index_granularity = 8192;
+
+-- ── Vectors ───────────────────────────────────────────────────────
+-- One table per palace level. ReplacingMergeTree so re-embedding an
+-- observation replaces its row instead of accumulating duplicates.
+--
+-- ANN index (optional, ClickHouse >= 25.8): uncomment and set dims to your
+-- embedder's output (768 for bge-base/TEI, 1024 for e5-large, 256 for the
+-- Go hash embedder). Do NOT add GRANULARITY 1 — one index per part is the
+-- recommended default. The index enforces the dims on INSERT.
+--
+--   INDEX ann_idx vector TYPE vector_similarity('hnsw', 'cosineDistance', 768)
+--
+-- Storage note: Float32 embeddings barely compress (~3KB/vector at 768
+-- dims, not ~1KB); the HNSW index also lives in RAM. Consider index
+-- quantization (bf16/i8) on a small VPS.
+
+CREATE TABLE IF NOT EXISTS vectors_root
+(
+    obs_id       String,
+    project      LowCardinality(String) DEFAULT '',
+    content_hash String                 DEFAULT '',
+    model        String                 DEFAULT '',
+    vector       Array(Float32),
+    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY obs_id
+SETTINGS index_granularity = 512;
+
+CREATE TABLE IF NOT EXISTS vectors_wing
+(
+    obs_id       String,
+    project      LowCardinality(String) DEFAULT '',
+    content_hash String                 DEFAULT '',
+    model        String                 DEFAULT '',
+    vector       Array(Float32),
+    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY obs_id
+SETTINGS index_granularity = 512;
+
+CREATE TABLE IF NOT EXISTS vectors_room
+(
+    obs_id       String,
+    project      LowCardinality(String) DEFAULT '',
+    content_hash String                 DEFAULT '',
+    model        String                 DEFAULT '',
+    vector       Array(Float32),
+    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY obs_id
+SETTINGS index_granularity = 512;
+
+CREATE TABLE IF NOT EXISTS vectors_drawer
+(
+    obs_id       String,
+    project      LowCardinality(String) DEFAULT '',
+    content_hash String                 DEFAULT '',
+    model        String                 DEFAULT '',
+    vector       Array(Float32),
+    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY obs_id
+SETTINGS index_granularity = 512;
+
+-- ── Sessions ──────────────────────────────────────────────────────
+-- ReplacingMergeTree version is updated_at (NOT started_at, which never
+-- changes — otherwise last-insert wins arbitrarily).
+
+CREATE TABLE IF NOT EXISTS sessions
+(
+    id           String,
+    project      LowCardinality(String),
+    agent        LowCardinality(String)  DEFAULT '',
+    summary      String                  DEFAULT '' CODEC(ZSTD(3)),
+    goal         String                  DEFAULT '' CODEC(ZSTD(3)),
+    discoveries  String                  DEFAULT '' CODEC(ZSTD(3)),
+    accomplished String                  DEFAULT '' CODEC(ZSTD(3)),
+    next_steps   String                  DEFAULT '' CODEC(ZSTD(3)),
+    files        String                  DEFAULT '' CODEC(ZSTD(3)),
+    started_at   Int64                   CODEC(DoubleDelta, ZSTD(1)),
+    ended_at     Int64                   DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    last_activity Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    beliefs_formed String                DEFAULT '[]',
+    episode_id   String                  DEFAULT '',
+    updated_at   Int64                   DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (project, id);
+
+-- ── Relations ─────────────────────────────────────────────────────
+-- idx_source dropped: source_id is already the prefix of ORDER BY.
+-- No FK/cascade in ClickHouse — deleting an observation must clean its
+-- relations and vectors from the application.
+
+CREATE TABLE IF NOT EXISTS relations
+(
+    source_id   String,
+    target_id   String,
+    type        LowCardinality(String),
+    strength    Float32  DEFAULT 1.0,
+    evidence    String   DEFAULT '' CODEC(ZSTD(3)),
+    created_at  Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at  Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    provenance  LowCardinality(String) DEFAULT 'EXTRACTED',
+    confidence  Float32  DEFAULT 1.0,
+    extractor   String   DEFAULT '',
+
+    CONSTRAINT chk_rel_type CHECK type IN ('supersedes','contradicts','extends','related','caused_by','rationale_for'),
+    CONSTRAINT chk_provenance CHECK provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS'),
+
+    INDEX idx_target target_id TYPE bloom_filter(0.01) GRANULARITY 1
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (source_id, target_id, type);
+
+-- ── Search log (preference patterns) ─────────────────────────────
+-- Partitioned by month so the TTL only drops whole parts (cheap).
+
+CREATE TABLE IF NOT EXISTS search_log
+(
+    id           String,
+    query        String                  CODEC(ZSTD(3)),
+    project      LowCardinality(String),
+    result_types Array(String)           DEFAULT [],
+    result_count UInt32,
+    created_at   Int64                   CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = MergeTree()
+PARTITION BY toYYYYMM(toDateTime(created_at / 1000))
+ORDER BY (project, created_at)
+TTL toStartOfMonth(toDateTime(created_at / 1000)) + INTERVAL 3 MONTH
+SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1;
+
+-- ── Sync manifest ─────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS sync_manifest
+(
+    node_id      String,
+    last_sync_at Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    obs_count    UInt32   DEFAULT 0,
+    checksum     String   DEFAULT ''
+)
+ENGINE = ReplacingMergeTree(last_sync_at)
+ORDER BY node_id;
+
+-- ── Eval ──────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS eval_datasets
+(
+    id           String,
+    questions    String,   -- JSON
+    generated_at Int64    CODEC(DoubleDelta, ZSTD(1)),
+    obs_count    UInt32,
+    embedder     String
+)
+ENGINE = MergeTree()
+ORDER BY (generated_at, id);
+
+CREATE TABLE IF NOT EXISTS eval_results
+(
+    id         String,
+    dataset_id String,
+    strategy   String,
+    results    String,   -- JSON
+    created_at Int64     CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = MergeTree()
+ORDER BY (dataset_id, created_at, id);
+
+-- ── Beliefs (consolidation output) ────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS beliefs
+(
+    id              String,
+    project         LowCardinality(String),
+    statement       String                  CODEC(ZSTD(3)),
+    confidence      Float32 DEFAULT 0.5,
+    evidence_ids    String   DEFAULT '[]',  -- JSON array
+    contradicted_by String   DEFAULT '[]',  -- JSON array
+    pinned          UInt8    DEFAULT 0,
+    created_at      Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at      Int64    CODEC(DoubleDelta, ZSTD(1)),
+    deleted_at      Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (project, id);
+
+-- ── Working memory log (v0.2) ─────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS working_memory_log
+(
+    id           String,
+    session_id   String,
+    project      LowCardinality(String),
+    flushed_at   Int64    CODEC(DoubleDelta, ZSTD(1)),
+    staged_count UInt32   DEFAULT 0,
+    context_json String   DEFAULT '' CODEC(ZSTD(3))
+)
+ENGINE = MergeTree()
+ORDER BY (project, session_id, flushed_at);
+
+-- ── Decay candidates ──────────────────────────────────────────────
+-- Plain VIEW, not a MATERIALIZED VIEW: an MV only sees newly inserted
+-- blocks, so rows whose strength decayed would never leave it (stale),
+-- and FINAL is not allowed inside MVs anyway (rejected since 24.x).
+-- The VIEW dedups via FINAL on every read.
+
+CREATE VIEW IF NOT EXISTS weak_observations AS
+SELECT id, project, type, strength, access_count, last_accessed, archived_at
+FROM observations FINAL
+WHERE deleted_at = 0 AND archived_at = 0 AND strength < 0.5;
+
+-- ── file: 001_init_pg.sql ─────────────────────────────────────────────
+-- ────────────────────────────────────────────────────────────────
+-- Ginapse schema — PostgreSQL (self-hosted)
+-- Requires: pg_trgm, unaccent extensions
+-- Run: psql $DATABASE_URL -f migrations/001_init_pg.sql
+-- ────────────────────────────────────────────────────────────────
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS unaccent;
+
+-- ── Observations ──────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS observations (
+  id              TEXT PRIMARY KEY,
+  title           TEXT NOT NULL,
+  type            TEXT NOT NULL CHECK(type IN (
+                    'bugfix','architecture','decision','pattern',
+                    'config','discovery','learning','rationale'
+                  )),
+  content         TEXT NOT NULL,
+  verbatim        TEXT,
+  topic_key       TEXT,
+  scope           TEXT NOT NULL DEFAULT 'project' CHECK(scope IN ('project','personal')),
+  project         TEXT NOT NULL,
+  room            TEXT,
+  session_id      TEXT NOT NULL,
+  agent           TEXT,
+  prompt_context  TEXT,
+  privacy         TEXT NOT NULL DEFAULT 'public' CHECK(privacy IN (
+                    'public','local','session','redacted'
+                  )),
+  content_hash    TEXT NOT NULL,
+
+  -- Decay state
+  strength        REAL NOT NULL DEFAULT 1.0,
+  access_count    INTEGER NOT NULL DEFAULT 0,
+  last_accessed   BIGINT NOT NULL,
+  archived_at     BIGINT,
+
+  -- Hygiene
+  duplicate_count INTEGER NOT NULL DEFAULT 0,
+  revision_count  INTEGER NOT NULL DEFAULT 0,
+  last_seen_at    BIGINT,
+  deleted_at      BIGINT,
+
+  created_at      BIGINT NOT NULL,
+  updated_at      BIGINT NOT NULL
+);
+
+-- Full-text search index (tsvector column for performance)
+ALTER TABLE observations
+  ADD COLUMN IF NOT EXISTS search_vec tsvector
+  GENERATED ALWAYS AS (
+    to_tsvector('english',
+      coalesce(title, '') || ' ' ||
+      coalesce(content, '') || ' ' ||
+      coalesce(verbatim, '') || ' ' ||
+      coalesce(topic_key, '') || ' ' ||
+      coalesce(type, '')
+    )
+  ) STORED;
+
+CREATE INDEX IF NOT EXISTS idx_obs_fts     ON observations USING GIN(search_vec);
+CREATE INDEX IF NOT EXISTS idx_obs_trgm    ON observations USING GIN(title gin_trgm_ops);
+
+-- ── Sessions ──────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS sessions (
+  id           TEXT PRIMARY KEY,
+  project      TEXT NOT NULL,
+  agent        TEXT,
+  summary      TEXT,
+  goal         TEXT,
+  discoveries  TEXT,
+  accomplished TEXT,
+  next_steps   TEXT,
+  files        TEXT,
+  started_at   BIGINT NOT NULL,
+  ended_at     BIGINT
+);
+
+-- ── Relations ─────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS relations (
+  source_id   TEXT NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
+  target_id   TEXT NOT NULL REFERENCES observations(id) ON DELETE CASCADE,
+  type        TEXT NOT NULL CHECK(type IN (
+                'supersedes','contradicts','extends','related','caused_by','rationale_for'
+              )),
+  strength    REAL NOT NULL DEFAULT 1.0,
+  evidence    TEXT NOT NULL,
+  created_at  BIGINT NOT NULL,
+  provenance  TEXT NOT NULL DEFAULT 'EXTRACTED' CHECK(provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS')),
+  confidence  REAL NOT NULL DEFAULT 1.0,
+  extractor   TEXT,
+  PRIMARY KEY (source_id, target_id, type)
+);
+
+-- ── Search log ────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS search_log (
+  id           TEXT PRIMARY KEY,
+  query        TEXT NOT NULL,
+  project      TEXT NOT NULL,
+  result_types JSONB NOT NULL DEFAULT '[]',
+  result_count INTEGER NOT NULL,
+  created_at   BIGINT NOT NULL
+);
+
+-- ── Sync manifest ─────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS sync_manifest (
+  node_id      TEXT PRIMARY KEY,
+  last_sync_at BIGINT NOT NULL DEFAULT 0,
+  obs_count    INTEGER NOT NULL DEFAULT 0,
+  checksum     TEXT NOT NULL DEFAULT ''
+);
+
+-- ── Eval ──────────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS eval_datasets (
+  id           TEXT PRIMARY KEY,
+  questions    JSONB NOT NULL,
+  generated_at BIGINT NOT NULL,
+  obs_count    INTEGER NOT NULL,
+  embedder     TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS eval_results (
+  id         TEXT PRIMARY KEY,
+  dataset_id TEXT NOT NULL REFERENCES eval_datasets(id) ON DELETE CASCADE,
+  strategy   TEXT NOT NULL,
+  results    JSONB NOT NULL,
+  created_at BIGINT NOT NULL
+);
+
+-- ── v0.2 cognitive layer (saliency, semantic dedup) ────────────────
+
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS saliency REAL NOT NULL DEFAULT 0.5;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS pinned BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS relation_degree INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS contradiction_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS project_centrality REAL NOT NULL DEFAULT 0.0;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS evidence_count INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS merged_from TEXT;
+
+-- Beliefs table (v0.2)
+CREATE TABLE IF NOT EXISTS beliefs (
+  id               TEXT PRIMARY KEY,
+  project          TEXT NOT NULL,
+  statement        TEXT NOT NULL,
+  confidence       REAL NOT NULL DEFAULT 0.5,
+  evidence_ids     JSONB NOT NULL DEFAULT '[]',
+  contradicted_by  JSONB NOT NULL DEFAULT '[]',
+  pinned           BOOLEAN NOT NULL DEFAULT false,
+  created_at       BIGINT NOT NULL,
+  updated_at       BIGINT NOT NULL,
+  deleted_at       BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_beliefs_project ON beliefs(project, confidence DESC) WHERE deleted_at IS NULL;
+
+-- Working memory log (v0.2)
+CREATE TABLE IF NOT EXISTS working_memory_log (
+  id           TEXT PRIMARY KEY,
+  session_id   TEXT NOT NULL,
+  project      TEXT NOT NULL,
+  flushed_at   BIGINT NOT NULL,
+  staged_count INTEGER NOT NULL DEFAULT 0,
+  context_json TEXT
+);
+
+-- v0.2 indexes
+CREATE INDEX IF NOT EXISTS idx_pinned
+  ON observations(project, pinned)
+  WHERE pinned = true AND deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_saliency
+  ON observations(saliency)
+  WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_evidence
+  ON observations(evidence_count DESC)
+  WHERE deleted_at IS NULL;
+
+-- ── Indexes ───────────────────────────────────────────────────────
+
+-- Topic key upserts
+CREATE UNIQUE INDEX IF NOT EXISTS idx_topic_key
+  ON observations(topic_key, project, scope)
+  WHERE topic_key IS NOT NULL AND deleted_at IS NULL;
+
+-- Rolling dedup window
+CREATE INDEX IF NOT EXISTS idx_hash_project
+  ON observations(content_hash, project, created_at);
+
+-- Timeline
+CREATE INDEX IF NOT EXISTS idx_session_time
+  ON observations(session_id, created_at)
+  WHERE deleted_at IS NULL;
+
+-- Recent context per project
+CREATE INDEX IF NOT EXISTS idx_project_time
+  ON observations(project, created_at)
+  WHERE deleted_at IS NULL AND archived_at IS NULL;
+
+-- Decay job
+CREATE INDEX IF NOT EXISTS idx_strength
+  ON observations(strength)
+  WHERE archived_at IS NULL AND deleted_at IS NULL;
+
+-- Graph traversal
+CREATE INDEX IF NOT EXISTS idx_relations_source ON relations(source_id, strength);
+CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_id, strength);
+
+-- Preference patterns
+CREATE INDEX IF NOT EXISTS idx_search_log_project ON search_log(project, created_at);
+
+-- archivable_observations view (v0.2)
+-- An observation is archivable when: low strength AND low saliency AND not pinned AND not archived
+DROP VIEW IF EXISTS archivable_observations;
+CREATE VIEW archivable_observations AS
+  SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
+  FROM observations
+  WHERE deleted_at IS NULL AND archived_at IS NULL AND pinned = false
+    AND strength < 0.5 AND saliency < 0.3;
+
+-- ── file: 002_tei_udf.sql ─────────────────────────────────────────────
+-- ─────────────────────────────────────────────────────────────────
+-- Ginapse — ClickHouse + TEI embedding
+--
+-- ⚠ THIS FILE IS DOCUMENTATION, NOT EXECUTABLE DDL.
+--
+-- The original version of this file created SQL UDFs that called TEI via
+-- an http() function and a CREATE PROCEDURE. Neither exists in ClickHouse
+-- (verified on 24.10.2.80 and 25.8.33.6):
+--   - there is no http() scalar function (only the url() TABLE function,
+--     which cannot be used inside a lambda UDF);
+--   - SQL UDFs are lambdas, they cannot run WITH ... SELECT over network;
+--   - CREATE PROCEDURE / CALL do not exist.
+-- Hand-built JSON escaping (only \ and ") also produced invalid JSON for
+-- any text containing newlines or tabs.
+--
+-- Embedding is therefore done APP-SIDE (outbox pattern), in both the TS
+-- entrypoints (clickhouse.ts / clickhouse-tei.ts, TEI_AUTO_EMBED=false)
+-- and the Go binary (GINAPSE_BACKEND=clickhouse[-tei] with TEI_URL):
+--
+--   1. app inserts the observation (and optionally a row in the
+--      embedding_queue table below);
+--   2. app calls TEI /embed (batch, truncate: true — models have a token
+--      limit and long observations would fail otherwise) and writes the
+--      vectors into vectors_root|wing|room|drawer with
+--      INSERT ... FORMAT JSONEachRow;
+--   3. if TEI is down, observation inserts still succeed; the queue
+--      retries.
+--
+-- The only in-CH option for calling TEI is an executable UDF
+-- (executable_pool) wrapping a script — still synchronous and coupled,
+-- not recommended.
+--
+-- If you run your own embedding worker instead of the app, use this queue:
+-- ─────────────────────────────────────────────────────────────────
+
+-- CREATE TABLE IF NOT EXISTS embedding_queue
+-- (
+--     obs_id       String,
+--     content_hash String,
+--     level        LowCardinality(String),   -- root|wing|room|drawer
+--     status       LowCardinality(String) DEFAULT 'pending',  -- pending|done|failed
+--     attempts     UInt32   DEFAULT 0,
+--     queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+--     updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+-- )
+-- ENGINE = ReplacingMergeTree(updated_at)
+-- ORDER BY (status, obs_id, level);
+
+-- ── file: 002_v0.3_pg.sql ─────────────────────────────────────────────
+-- Migration 002 — v0.3 Episodic Memory (PostgreSQL)
+-- Run after 001_init_pg.sql
+
+-- Add superseded_by column to observations
+ALTER TABLE observations ADD COLUMN IF NOT EXISTS superseded_by TEXT;
+
+-- Sessions gain episodic fields
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id TEXT;
+
+-- Beliefs table (v0.3)
+CREATE TABLE IF NOT EXISTS beliefs (
+  id               TEXT PRIMARY KEY,
+  project          TEXT NOT NULL,
+  statement        TEXT NOT NULL,
+  confidence       REAL NOT NULL DEFAULT 0.5,
+  evidence_ids     JSONB NOT NULL DEFAULT '[]',
+  contradicted_by  JSONB NOT NULL DEFAULT '[]',
+  pinned          BOOLEAN NOT NULL DEFAULT false,
+  created_at       BIGINT NOT NULL,
+  updated_at       BIGINT NOT NULL,
+  deleted_at       BIGINT
+);
+CREATE INDEX IF NOT EXISTS idx_beliefs_project ON beliefs(project, confidence DESC) WHERE deleted_at IS NULL;
+
+-- Re-create archivable_observations view with superseded_by column
+DROP VIEW IF EXISTS archivable_observations;
+CREATE VIEW archivable_observations AS
+  SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
+  FROM observations
+  WHERE deleted_at IS NULL AND archived_at IS NULL
+    AND pinned = false AND superseded_by IS NULL
+    AND strength < 0.5 AND saliency < 0.3;
+
+-- ── file: 005_v0.5_edge_provenance_pg.sql ─────────────────────────────
+-- v0.5 — Edge provenance + rationale observations
+-- Postgres migration
+
+ALTER TABLE relations ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'EXTRACTED';
+ALTER TABLE relations ADD COLUMN IF NOT EXISTS confidence REAL NOT NULL DEFAULT 1.0;
+ALTER TABLE relations ADD COLUMN IF NOT EXISTS extractor TEXT;
+
+UPDATE relations
+SET provenance = CASE
+  WHEN evidence LIKE 'auto:%' AND strength > 0.90 THEN 'EXTRACTED'
+  WHEN evidence LIKE 'auto:%' THEN 'INFERRED'
+  WHEN evidence LIKE 'compared:%' THEN 'INFERRED'
+  ELSE 'USER'
+END,
+confidence = CASE
+  WHEN evidence LIKE 'auto:%' AND strength > 0.90 THEN LEAST(strength, 0.95)
+  WHEN evidence LIKE 'auto:%' THEN LEAST(GREATEST(strength, 0.70), 0.89)
+  WHEN evidence LIKE 'compared:%' THEN LEAST(GREATEST(strength, 0.70), 0.89)
+  ELSE 1.0
+END,
+extractor = CASE
+  WHEN evidence LIKE 'auto:%' THEN 'auto-similarity'
+  WHEN evidence LIKE 'compared:%' THEN 'compare'
+  ELSE 'manual'
+END;
+
+-- Existing CHECK constraints for relation/observation type are not rewritten here.
+-- Fresh schemas include rationale_for and rationale; existing installs rely on application/type-level validation.
+
+-- ── file: 006_v0.6_session_keepalive_ch.sql ───────────────────────────
+-- v0.6 — Session keep-alive
+-- ClickHouse migration
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64;
+
+-- ── file: 006_v0.6_session_keepalive_pg.sql ───────────────────────────
+-- v0.6 — Session keep-alive
+-- PostgreSQL migration
+
+ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity BIGINT;
+
+-- ── file: README.md ───────────────────────────────────────────────────
+# Non-D1 migrations
+
+This directory holds SQL migrations for engines OTHER than Cloudflare D1 / SQLite.
+
+`wrangler d1 migrations apply` globs every `*.sql` file in the configured
+`migrations_dir` and executes them against D1's SQLite parser. ClickHouse and
+PostgreSQL dialect files (e.g. `String` column types, UDFs) are rejected by D1
+with `code: 7500 SQLITE_ERROR`.
+
+To keep `pnpm run deploy` / `pnpm run setup:cf` working, these files live here,
+OUTSIDE the directory wrangler reads.
+
+| File | Engine |
+|------|--------|
+| `001_init_ch.sql` | ClickHouse |
+| `002_tei_udf.sql` | ClickHouse (doc: embedding app-side/outbox; las UDFs SQL no pueden llamar a TEI) |
+| `006_v0.6_session_keepalive_ch.sql` | ClickHouse |
+| `001_init_pg.sql` | PostgreSQL |
+| `002_v0.3_pg.sql` | PostgreSQL |
+| `005_v0.5_edge_provenance_pg.sql` | PostgreSQL |
+| `006_v0.6_session_keepalive_pg.sql` | PostgreSQL |
+
+Do NOT move these back into `migrations/` unless `wrangler.jsonc` `migrations_dir`
+is changed to a SQLite-only subdirectory.
+

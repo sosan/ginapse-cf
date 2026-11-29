@@ -11,7 +11,7 @@
 
 services:
   clickhouse:
-    image: clickhouse/clickhouse-server:24-alpine
+    image: clickhouse/clickhouse-server:25.8-alpine
     container_name: ginapse-clickhouse
     restart: unless-stopped
     ports:
@@ -22,7 +22,8 @@ services:
       CLICKHOUSE_DB: ginapse
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      - ./migrations/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql
+      - ./initdb-ch.sh:/docker-entrypoint-initdb.d/00-initdb-ch.sh:ro
+      - ../migrations/other-engines:/docker-entrypoint-initdb.d/migrations:ro
     healthcheck:
       test:
         [
@@ -49,7 +50,7 @@ services:
       --smp 2 --memory 1G --overprovisioned 1 --developer-mode 1
     volumes:
       - scylla-data:/var/lib/scylla
-      - ./migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql
+      - ../migrations/001_init_scylla.cql:/migrations/001_init_scylla.cql:ro
     healthcheck:
       test: ["CMD", "cqlsh", "-e", "describe keyspaces"]
       interval: 30s

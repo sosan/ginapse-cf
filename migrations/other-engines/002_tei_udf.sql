@@ -1,155 +1,47 @@
 -- ─────────────────────────────────────────────────────────────────
--- Ginapse — ClickHouse + TEI integration
--- Auto-embedding via UDF: app writes text, CH calls TEI, vector stored
+-- Ginapse — ClickHouse + TEI embedding
 --
--- Apply AFTER 001_init_ch.sql:
---   clickhouse-client -u ginapse --password $PW \
---     --query "$(cat migrations/002_tei_udf.sql)"
+-- ⚠ THIS FILE IS DOCUMENTATION, NOT EXECUTABLE DDL.
 --
--- Requirements:
---   - ClickHouse 23.4+ (http() function in UDFs)
---   - TEI running at $TEI_URL (default: http://tei:8080)
---   - Replace 'http://tei:8080' below with your TEI endpoint
+-- The original version of this file created SQL UDFs that called TEI via
+-- an http() function and a CREATE PROCEDURE. Neither exists in ClickHouse
+-- (verified on 24.10.2.80 and 25.8.33.6):
+--   - there is no http() scalar function (only the url() TABLE function,
+--     which cannot be used inside a lambda UDF);
+--   - SQL UDFs are lambdas, they cannot run WITH ... SELECT over network;
+--   - CREATE PROCEDURE / CALL do not exist.
+-- Hand-built JSON escaping (only \ and ") also produced invalid JSON for
+-- any text containing newlines or tabs.
+--
+-- Embedding is therefore done APP-SIDE (outbox pattern), in both the TS
+-- entrypoints (clickhouse.ts / clickhouse-tei.ts, TEI_AUTO_EMBED=false)
+-- and the Go binary (GINAPSE_BACKEND=clickhouse[-tei] with TEI_URL):
+--
+--   1. app inserts the observation (and optionally a row in the
+--      embedding_queue table below);
+--   2. app calls TEI /embed (batch, truncate: true — models have a token
+--      limit and long observations would fail otherwise) and writes the
+--      vectors into vectors_root|wing|room|drawer with
+--      INSERT ... FORMAT JSONEachRow;
+--   3. if TEI is down, observation inserts still succeed; the queue
+--      retries.
+--
+-- The only in-CH option for calling TEI is an executable UDF
+-- (executable_pool) wrapping a script — still synchronous and coupled,
+-- not recommended.
+--
+-- If you run your own embedding worker instead of the app, use this queue:
 -- ─────────────────────────────────────────────────────────────────
 
--- ── TEI embedding UDF ─────────────────────────────────────────────
--- Calls TEI /embed endpoint and returns a single Float32 vector.
--- TEI batches concurrent calls automatically.
-
-CREATE OR REPLACE FUNCTION embed_text AS (text) ->
-  (
-    WITH
-      JSONExtract(
-        http(
-          'POST',
-          'http://tei:8080/embed',
-          '{"inputs":["' || replaceAll(replaceAll(text, '\\', '\\\\'), '"', '\\"') || '"],"normalize":true}',
-          'Content-Type: application/json'
-        ),
-        'Array(Array(Float32))'
-      ) AS response
-    SELECT response[1]  -- TEI returns array of arrays; take first (only) element
-  );
-
--- ── Convenience: embed 4 palace levels at once ────────────────────
--- Fewer round-trips: 1 HTTP call for 4 vectors
-
-CREATE OR REPLACE FUNCTION embed_palace AS (root_text, wing_text, room_text, drawer_text) ->
-  (
-    WITH
-      JSONExtract(
-        http(
-          'POST',
-          'http://tei:8080/embed',
-          '{"inputs":["' ||
-            replaceAll(replaceAll(root_text,   '\\', '\\\\'), '"', '\\"') || '","' ||
-            replaceAll(replaceAll(wing_text,   '\\', '\\\\'), '"', '\\"') || '","' ||
-            replaceAll(replaceAll(room_text,   '\\', '\\\\'), '"', '\\"') || '","' ||
-            replaceAll(replaceAll(drawer_text, '\\', '\\\\'), '"', '\\"') ||
-          '"],"normalize":true}',
-          'Content-Type: application/json'
-        ),
-        'Array(Array(Float32))'
-      ) AS vecs
-    SELECT vecs
-  );
-
--- ── Materialized views: auto-embed on INSERT ──────────────────────
--- When a new observation is inserted into the observations table,
--- these MVs fire and generate + store the 4 palace-level vectors.
--- The app no longer needs to call IEmbedder — CH handles it.
---
--- NOTE: MVs only fire on new INSERTs, not on ReplacingMergeTree merges.
--- For updates (upserts), the app still needs to call embed explicitly
--- or use the _refresh_vectors procedure below.
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_vectors_root
-TO vectors_root AS
-SELECT
-  id AS obs_id,
-  embed_text(
-    concat(title, ' | ', type, ' | ', project, ' | ',
-           if(topic_key != '', topic_key, ''), ' | ',
-           content, ' | ', if(verbatim != '', verbatim, ''))
-  ) AS vector
-FROM observations
-WHERE deleted_at = 0;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_vectors_wing
-TO vectors_wing AS
-SELECT
-  id AS obs_id,
-  embed_text(
-    concat('project:', project, ' type:', type, ' scope:', scope)
-  ) AS vector
-FROM observations
-WHERE deleted_at = 0;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_vectors_room
-TO vectors_room AS
-SELECT
-  id AS obs_id,
-  embed_text(
-    concat(
-      if(room != '', concat('room:', room, ' '), ''),
-      if(topic_key != '', concat(topic_key, ' '), ''),
-      type, ' ', title
-    )
-  ) AS vector
-FROM observations
-WHERE deleted_at = 0;
-
-CREATE MATERIALIZED VIEW IF NOT EXISTS mv_vectors_drawer
-TO vectors_drawer AS
-SELECT
-  id AS obs_id,
-  embed_text(
-    concat(content, if(verbatim != '', concat('\n\n', verbatim), ''))
-  ) AS vector
-FROM observations
-WHERE deleted_at = 0;
-
--- ── Refresh procedure: re-embed after update ──────────────────────
--- Run manually when observations are updated (topic_key upserts, etc.)
--- Usage: CALL refresh_vectors('obs-abc123')
---        CALL refresh_vectors(NULL)  -- refresh all (expensive)
-
-CREATE OR REPLACE PROCEDURE refresh_vectors(obs_id Nullable(String))
-AS $$
-BEGIN
-  -- Delete existing vectors
-  DELETE FROM vectors_root   WHERE obs_id = {obs_id:String} OR {obs_id:String} IS NULL;
-  DELETE FROM vectors_wing   WHERE obs_id = {obs_id:String} OR {obs_id:String} IS NULL;
-  DELETE FROM vectors_room   WHERE obs_id = {obs_id:String} OR {obs_id:String} IS NULL;
-  DELETE FROM vectors_drawer WHERE obs_id = {obs_id:String} OR {obs_id:String} IS NULL;
-
-  -- Re-insert with fresh embeddings
-  INSERT INTO vectors_root
-  SELECT id, embed_text(concat(title,' | ',type,' | ',project,' | ',content))
-  FROM observations FINAL
-  WHERE (id = {obs_id:String} OR {obs_id:String} IS NULL) AND deleted_at = 0;
-
-  INSERT INTO vectors_wing
-  SELECT id, embed_text(concat('project:',project,' type:',type,' scope:',scope))
-  FROM observations FINAL
-  WHERE (id = {obs_id:String} OR {obs_id:String} IS NULL) AND deleted_at = 0;
-
-  INSERT INTO vectors_room
-  SELECT id, embed_text(concat(if(room!='',concat('room:',room,' '),''),type,' ',title))
-  FROM observations FINAL
-  WHERE (id = {obs_id:String} OR {obs_id:String} IS NULL) AND deleted_at = 0;
-
-  INSERT INTO vectors_drawer
-  SELECT id, embed_text(concat(content,if(verbatim!='',concat('\n\n',verbatim),'')))
-  FROM observations FINAL
-  WHERE (id = {obs_id:String} OR {obs_id:String} IS NULL) AND deleted_at = 0;
-END;
-$$;
-
--- ── Verify setup ──────────────────────────────────────────────────
--- Run after applying this migration to confirm TEI is reachable:
---
---   SELECT embed_text('test connection to TEI') AS vec_sample;
---
--- Should return a non-empty Array(Float32).
--- If it returns an error, check TEI_URL and TEI health.
+-- CREATE TABLE IF NOT EXISTS embedding_queue
+-- (
+--     obs_id       String,
+--     content_hash String,
+--     level        LowCardinality(String),   -- root|wing|room|drawer
+--     status       LowCardinality(String) DEFAULT 'pending',  -- pending|done|failed
+--     attempts     UInt32   DEFAULT 0,
+--     queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+--     updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+-- )
+-- ENGINE = ReplacingMergeTree(updated_at)
+-- ORDER BY (status, obs_id, level);

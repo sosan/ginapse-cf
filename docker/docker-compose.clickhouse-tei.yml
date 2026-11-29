@@ -8,24 +8,22 @@
 #   - Prometheus metrics at :8080/metrics
 #
 # Two embedding modes (set TEI_AUTO_EMBED):
-#   false (default): app calls TEI, sends vectors to CH
-#   true:            CH calls TEI via UDF (requires 002_tei_udf.sql)
+#   false (default): app calls TEI, sends vectors to CH (outbox pattern)
+#   true:            NOT SUPPORTED — ClickHouse SQL UDFs cannot call HTTP
+#                    (no http() function, no CREATE PROCEDURE; verified on
+#                    24.10 and 25.8). See migrations/other-engines/002_tei_udf.sql.
 #
 # Start:
 #   docker compose -f docker/docker-compose.clickhouse-tei.yml up -d
 #
-# Apply migrations:
-#   # Base schema (auto-applied via initdb)
-#   # TEI UDF (required for TEI_AUTO_EMBED=true):
-#   docker compose -f docker/docker-compose.clickhouse-tei.yml \
-#     exec clickhouse clickhouse-client -u ginapse --password changeme \
-#     --multiquery < migrations/002_tei_udf.sql
+# Migrations are auto-applied to the ginapse database on first start via
+# docker/initdb-ch.sh (mounted into /docker-entrypoint-initdb.d).
 # ─────────────────────────────────────────────────────────────────
 
 services:
   # ── ClickHouse — storage, FTS, vector search ────────────────────
   clickhouse:
-    image: clickhouse/clickhouse-server:24-alpine
+    image: clickhouse/clickhouse-server:25.8-alpine
     container_name: ginapse-clickhouse
     restart: unless-stopped
     ports:
@@ -36,10 +34,11 @@ services:
       CLICKHOUSE_DB: ginapse
     volumes:
       - clickhouse-data:/var/lib/clickhouse
-      # Paths are relative to this compose file (docker/): the migrations live
-      # at the repository root. The image runs *.sql in alphabetical order.
-      - ../migrations/other-engines/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql:ro
-      - ../migrations/other-engines/006_v0.6_session_keepalive_ch.sql:/docker-entrypoint-initdb.d/006_v0.6_session_keepalive_ch.sql:ro
+      # Migrations are applied to $CLICKHOUSE_DB by initdb-ch.sh (the image
+      # would otherwise run *.sql against `default`). Paths are relative to
+      # this compose file (docker/): migrations live at the repo root.
+      - ./initdb-ch.sh:/docker-entrypoint-initdb.d/00-initdb-ch.sh:ro
+      - ../migrations/other-engines:/docker-entrypoint-initdb.d/migrations:ro
     healthcheck:
       test:
         [
@@ -119,8 +118,8 @@ services:
       TEI_MODEL: BAAI/bge-base-en-v1.5
       TEI_DIMS: "768"
 
-      # false: app calls TEI, stores vectors in CH (safe default)
-      # true:  CH calls TEI via UDF — requires 002_tei_udf.sql
+      # false: app calls TEI, stores vectors in CH (only supported mode —
+      # CH UDFs cannot call HTTP; see migrations/other-engines/002_tei_udf.sql)
       TEI_AUTO_EMBED: ${TEI_AUTO_EMBED:-false}
 
       PORT: "7437"

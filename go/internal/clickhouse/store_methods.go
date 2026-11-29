@@ -28,12 +28,12 @@ var obsColumns = []string{
 var sessionColumns = []string{
 	"id", "project", "agent", "summary", "goal", "discoveries", "accomplished",
 	"next_steps", "files", "started_at", "ended_at", "last_activity",
-	"beliefs_formed", "episode_id",
+	"beliefs_formed", "episode_id", "updated_at",
 }
 
 var relationColumns = []string{
 	"source_id", "target_id", "type", "strength", "evidence", "created_at",
-	"provenance", "confidence", "extractor",
+	"updated_at", "provenance", "confidence", "extractor",
 }
 
 var beliefColumns = []string{
@@ -494,13 +494,12 @@ func (s *Store) Stats(project *string) (core.StoreStats, error) {
 // ── Preference patterns ─────────────────────────────────────────
 
 func (s *Store) LogSearch(query, project string, resultTypes []string) error {
-	encoded, err := marshalJSONArray(resultTypes)
-	if err != nil {
-		return err
+	if resultTypes == nil {
+		resultTypes = []string{}
 	}
 	row := map[string]any{
 		"id": randomID(), "query": query, "project": project,
-		"result_types": encoded, "result_count": len(resultTypes), "created_at": nowMs(),
+		"result_types": resultTypes, "result_count": len(resultTypes), "created_at": nowMs(),
 	}
 	return s.insertRows("search_log",
 		[]string{"id", "query", "project", "result_types", "result_count", "created_at"},
@@ -517,8 +516,7 @@ func (s *Store) GetPreferences(project string, since int64) ([]core.PreferencePa
 	}
 	out := make([]core.PreferencePattern, 0, len(rows))
 	for _, row := range rows {
-		var types []string
-		_ = unmarshalStringArray(toString(row["result_types"]), &types)
+		types := toStringSlice(row["result_types"])
 		obsType := "discovery"
 		if len(types) > 0 {
 			obsType = types[0]
@@ -543,9 +541,11 @@ func (s *Store) SaveSession(sess core.Session) error {
 		"ended_at": deref64(sess.EndedAt), "last_activity": 0,
 		"beliefs_formed": orDefault(sess.BeliefsFormed, "[]"),
 		"episode_id":     derefString(sess.EpisodeID),
+		// updated_at is the ReplacingMergeTree version column.
+		"updated_at": nowMs(),
 	}
-	// Preserve keep-alive state: ReplacingMergeTree(started_at) would otherwise
-	// reset last_activity to 0 on every save.
+	// Preserve keep-alive state: a fresh insert would otherwise reset
+	// last_activity to 0 on every save.
 	existing, found, err := s.selectSessionRow(sess.ID)
 	if err != nil {
 		return err
@@ -616,13 +616,16 @@ func (s *Store) SaveRelation(r core.Relation) error {
 	if !r.ConfSet {
 		confidence = r.Strength
 	}
-	var extractor any
+	// extractor is a plain String (DEFAULT '') — JSON null is not accepted
+	// by non-Nullable columns.
+	extractor := ""
 	if r.Extractor != nil {
 		extractor = *r.Extractor
 	}
 	row := map[string]any{
 		"source_id": r.SourceID, "target_id": r.TargetID, "type": r.Type,
 		"strength": r.Strength, "evidence": r.Evidence, "created_at": r.CreatedAt,
+		"updated_at": nowMs(),
 		"provenance": provenance, "confidence": confidence, "extractor": extractor,
 	}
 	return s.insertRows("relations", relationColumns, []map[string]any{row})
@@ -818,6 +821,28 @@ func unmarshalStringArray(raw string, out *[]string) error {
 		return nil
 	}
 	return json.Unmarshal([]byte(raw), out)
+}
+
+// toStringSlice — Array(String) columns come back from JSONEachRow as
+// []any; String columns holding JSON come back as string.
+func toStringSlice(v any) []string {
+	switch x := v.(type) {
+	case []any:
+		out := make([]string, 0, len(x))
+		for _, item := range x {
+			out = append(out, toString(item))
+		}
+		return out
+	case string:
+		var out []string
+		if err := unmarshalStringArray(x, &out); err == nil {
+			return out
+		}
+		if x != "" {
+			return []string{x}
+		}
+	}
+	return nil
 }
 
 func orDefault(s, def string) string {

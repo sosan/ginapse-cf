@@ -152,19 +152,26 @@ TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
 
 - Un solo ClickHouse sirve `Store` y `Vectors`; los vectores van a
   `vectors_root|wing|room|drawer`.
-- El adaptador crea la base, las tablas base, las columnas de compatibilidad
-  (`saliency`, `pinned`, `superseded_by`, `last_activity`, `beliefs`) y la vista
-  `weak_observations` de forma idempotente al arrancar. No depende del
-  `docker-entrypoint-initdb.d` del compose, que en ClickHouse 24 ejecuta el SQL
-  contra `default` y falla en su `MATERIALIZED VIEW ... FINAL`.
-- Sin índice ANN por defecto: ClickHouse 24.10 eliminó `usearch`/`annoy` y
-  `vector_similarity` aún exige `allow_experimental_vector_similarity_index`.
-  La búsqueda usa `cosineDistance` exacto (`1 - distance` = score), portable
-  entre versiones.
+- El adaptador crea la base y las tablas de forma idempotente al arrancar
+  (`EnsureSchema`), calcadas sobre `migrations/other-engines/001_init_ch.sql`
+  (CH >= 25.8 LTS en los compose). El compose aplica las migraciones a la db
+  correcta vía `docker/initdb-ch.sh`; el adapter no depende de initdb.
+- `observations` es `ReplacingMergeTree(updated_at) ORDER BY (project, id)`:
+  el upsert por id reemplaza de verdad (en CH no hay UNIQUE; el upsert por
+  `topic_key` es find-then-update en la app). Skip indexes bloom/minmax cubren
+  los lookups fuera del ORDER BY (`session_id`, `content_hash`, `topic_key`,
+  `room`, `created_at`).
+- Sin índice ANN por defecto: los dims varían por embedder (256 hash, 768
+  TEI) y `vector_similarity` es GA solo en CH >= 25.8. La búsqueda usa
+  `cosineDistance` exacto (`1 - distance` = score), portable entre versiones.
+  Para activar el ANN: índice comentado en `001_init_ch.sql`.
+- `weak_observations` es una VIEW con `FINAL` (un MV no vale: solo ve bloques
+  nuevos y CH rechaza `FINAL` dentro de MVs).
 - `CLICKHOUSE_VECTOR_DIMS` (default 768) debe coincidir con `TEI_DIMS` y con el
   embedder local si no hay TEI.
-- `TEI_AUTO_EMBED` (UDFs + materialized views en ClickHouse) no está portado:
-  el camino soportado es que la app llame a TEI y escriba los vectores.
+- Embedding siempre app-side (patrón outbox): CH no puede llamar a TEI desde
+  SQL (no existe `http()` ni `CREATE PROCEDURE`; verificado en 24.10 y 25.8).
+  Ver `migrations/other-engines/002_tei_udf.sql` (doc).
 
 ## `serve` HTTP (Fase 3)
 

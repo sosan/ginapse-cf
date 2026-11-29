@@ -343,7 +343,7 @@ migrations/
 ├── 001_init_pg.sql           # PostgreSQL
 ├── 001_init_ch.sql           # ClickHouse
 ├── 001_init_scylla.cql       # ScyllaDB
-└── 002_tei_udf.sql           # ClickHouse TEI UDF + materialized views
+└── 002_tei_udf.sql           # ClickHouse + TEI: doc (CH no puede llamar HTTP desde SQL; embedding app-side)
 tests/
 ├── helpers.ts
 ├── core.test.ts

@@ -109,22 +109,22 @@ func (s *Store) EnsureSchema() error {
 		`CREATE TABLE IF NOT EXISTS observations
 		(
 			id              String,
-			title           String,
+			title           String CODEC(ZSTD(3)),
 			type            LowCardinality(String),
-			content         String,
-			verbatim        String DEFAULT '',
+			content         String CODEC(ZSTD(3)),
+			verbatim        String DEFAULT '' CODEC(ZSTD(3)),
 			topic_key       String DEFAULT '',
 			scope           LowCardinality(String) DEFAULT 'project',
 			project         LowCardinality(String),
 			room            String DEFAULT '',
 			session_id      String,
 			agent           LowCardinality(String) DEFAULT '',
-			prompt_context  String DEFAULT '',
+			prompt_context  String DEFAULT '' CODEC(ZSTD(3)),
 			privacy         LowCardinality(String) DEFAULT 'public',
 			content_hash    String,
 			strength        Float32 DEFAULT 1.0,
 			access_count    UInt32 DEFAULT 0,
-			last_accessed   Int64,
+			last_accessed   Int64 DEFAULT 0,
 			archived_at     Int64 DEFAULT 0,
 			duplicate_count UInt32 DEFAULT 0,
 			revision_count  UInt32 DEFAULT 0,
@@ -132,14 +132,30 @@ func (s *Store) EnsureSchema() error {
 			deleted_at      Int64 DEFAULT 0,
 			created_at      Int64,
 			updated_at      Int64,
+			saliency        Float32 DEFAULT 0.5,
+			pinned          UInt8 DEFAULT 0,
+			relation_degree UInt32 DEFAULT 0,
+			contradiction_count UInt32 DEFAULT 0,
+			project_centrality Float32 DEFAULT 0,
+			evidence_count  UInt32 DEFAULT 1,
+			merged_from     String DEFAULT '',
+			superseded_by   String DEFAULT '',
+			CONSTRAINT chk_type    CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale'),
+			CONSTRAINT chk_scope   CHECK scope IN ('project','personal'),
+			CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted'),
 			INDEX idx_title_fts   title   TYPE tokenbf_v1(8192, 3, 0) GRANULARITY 4,
-			INDEX idx_content_fts content TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4,
+			INDEX idx_content_fts content TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
 			INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0) GRANULARITY 4,
-			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4
+			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
+			INDEX idx_created  created_at TYPE minmax GRANULARITY 1,
+			INDEX idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_room room TYPE bloom_filter(0.01) GRANULARITY 1
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
-		PRIMARY KEY (project, type, created_at)
-		ORDER BY (project, type, created_at, id)
+		PRIMARY KEY (project, id)
+		ORDER BY (project, id)
 		SETTINGS index_granularity = 8192`,
 		`CREATE TABLE IF NOT EXISTS sessions
 		(
@@ -153,9 +169,13 @@ func (s *Store) EnsureSchema() error {
 			next_steps   String DEFAULT '',
 			files        String DEFAULT '',
 			started_at   Int64,
-			ended_at     Int64 DEFAULT 0
+			ended_at     Int64 DEFAULT 0,
+			last_activity Int64 DEFAULT 0,
+			beliefs_formed String DEFAULT '[]',
+			episode_id   String DEFAULT '',
+			updated_at   Int64 DEFAULT 0
 		)
-		ENGINE = ReplacingMergeTree(started_at)
+		ENGINE = ReplacingMergeTree(updated_at)
 		ORDER BY (project, id)`,
 		`CREATE TABLE IF NOT EXISTS relations
 		(
@@ -163,27 +183,32 @@ func (s *Store) EnsureSchema() error {
 			target_id   String,
 			type        LowCardinality(String),
 			strength    Float32 DEFAULT 1.0,
-			evidence    String,
+			evidence    String DEFAULT '',
 			created_at  Int64,
+			updated_at  Int64 DEFAULT 0,
 			provenance  LowCardinality(String) DEFAULT 'EXTRACTED',
 			confidence  Float32 DEFAULT 1.0,
-			extractor   Nullable(String),
-			INDEX idx_source source_id TYPE bloom_filter(0.01) GRANULARITY 1,
+			extractor   String DEFAULT '',
+			CONSTRAINT chk_rel_type CHECK type IN ('supersedes','contradicts','extends','related','caused_by','rationale_for'),
+			CONSTRAINT chk_provenance CHECK provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS'),
 			INDEX idx_target target_id TYPE bloom_filter(0.01) GRANULARITY 1
 		)
-		ENGINE = ReplacingMergeTree(created_at)
+		ENGINE = ReplacingMergeTree(updated_at)
 		ORDER BY (source_id, target_id, type)`,
 		`CREATE TABLE IF NOT EXISTS search_log
 		(
 			id           String,
 			query        String,
 			project      LowCardinality(String),
-			result_types String,
+			result_types Array(String) DEFAULT [],
 			result_count UInt32,
 			created_at   Int64
 		)
 		ENGINE = MergeTree()
-		ORDER BY (project, created_at)`,
+		PARTITION BY toYYYYMM(toDateTime(created_at / 1000))
+		ORDER BY (project, created_at)
+		TTL toStartOfMonth(toDateTime(created_at / 1000)) + INTERVAL 3 MONTH
+		SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1`,
 		`CREATE TABLE IF NOT EXISTS sync_manifest
 		(
 			node_id      String,
@@ -219,17 +244,23 @@ func (s *Store) EnsureSchema() error {
 		WHERE deleted_at = 0 AND archived_at = 0 AND strength < 0.5`,
 	}
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
-		// No ANN index by default: ClickHouse 24.10 dropped usearch/annoy and
-		// vector_similarity still needs allow_experimental_vector_similarity_index.
-		// Exact cosineDistance scans are correct and version-portable; add an
-		// ANN index out of band on deployments that want it.
+		// No ANN index by default: dims vary by embedder (256 hash, 768 TEI)
+		// and vector_similarity needs CH >= 25.8. Exact cosineDistance scans
+		// are correct and version-portable; enable the ANN index out of band
+		// (see migrations/other-engines/001_init_ch.sql) on deployments that
+		// want it.
 		statements = append(statements,
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
 			(
 				obs_id String,
-				vector Array(Float32)
+				project LowCardinality(String) DEFAULT '',
+				content_hash String DEFAULT '',
+				model String DEFAULT '',
+				vector Array(Float32),
+				updated_at Int64 DEFAULT 0,
+				INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 			)
-			ENGINE = MergeTree()
+			ENGINE = ReplacingMergeTree(updated_at)
 			ORDER BY obs_id
 			SETTINGS index_granularity = 512`, level),
 			fmt.Sprintf("ALTER TABLE vectors_%s DROP INDEX IF EXISTS ann_idx", level),
@@ -247,10 +278,16 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64 DEFAULT 0",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed String DEFAULT '[]'",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id String DEFAULT ''",
-		// Lookup columns absent from ORDER BY (project, type, created_at, id):
-		// without these, GetByID / FindByHash / FindByTopicKey / Timeline /
-		// GetObsByRoom are full scans on top of a FINAL dedup merge.
-		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_id id TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS updated_at Int64 DEFAULT 0",
+		"ALTER TABLE relations ADD COLUMN IF NOT EXISTS updated_at Int64 DEFAULT 0",
+		"ALTER TABLE relations DROP INDEX IF EXISTS idx_source", // prefix of ORDER BY
+		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale')",
+		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_scope CHECK scope IN ('project','personal')",
+		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_privacy CHECK privacy IN ('public','local','session','redacted')",
+		// Lookup columns absent from ORDER BY (project, id): without these,
+		// GetByID / FindByHash / FindByTopicKey / Timeline / GetObsByRoom are
+		// full scans on top of a FINAL dedup merge.
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_created created_at TYPE minmax GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1",
@@ -269,7 +306,18 @@ func (s *Store) EnsureSchema() error {
 			deleted_at      Int64 DEFAULT 0
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
-		ORDER BY id`,
+		ORDER BY (project, id)`,
+		`CREATE TABLE IF NOT EXISTS working_memory_log
+		(
+			id           String,
+			session_id   String,
+			project      LowCardinality(String),
+			flushed_at   Int64,
+			staged_count UInt32 DEFAULT 0,
+			context_json String DEFAULT ''
+		)
+		ENGINE = MergeTree()
+		ORDER BY (project, session_id, flushed_at)`,
 	)
 	for _, statement := range statements {
 		if err := s.exec(statement, nil); err != nil {

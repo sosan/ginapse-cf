@@ -13,7 +13,7 @@ OUTSIDE the directory wrangler reads.
 | File | Engine |
 |------|--------|
 | `001_init_ch.sql` | ClickHouse |
-| `002_tei_udf.sql` | ClickHouse (TEI UDF) |
+| `002_tei_udf.sql` | ClickHouse (doc: embedding app-side/outbox; las UDFs SQL no pueden llamar a TEI) |
 | `006_v0.6_session_keepalive_ch.sql` | ClickHouse |
 | `001_init_pg.sql` | PostgreSQL |
 | `002_v0.3_pg.sql` | PostgreSQL |

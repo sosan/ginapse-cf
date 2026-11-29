@@ -52,8 +52,10 @@ func (s *Store) insertVector(id string, e core.EmbeddingMap) error {
 			map[string]string{"id": id}); err != nil {
 			return err
 		}
-		row := map[string]any{"obs_id": id, "vector": vector}
-		if err := s.insertRows(vectorTables[level], []string{"obs_id", "vector"}, []map[string]any{row}); err != nil {
+		// updated_at is the ReplacingMergeTree version: queryVector's
+		// argMax(score, updated_at) uses it to ignore pre-merge stale rows.
+		row := map[string]any{"obs_id": id, "vector": vector, "updated_at": nowMs()}
+		if err := s.insertRows(vectorTables[level], []string{"obs_id", "vector", "updated_at"}, []map[string]any{row}); err != nil {
 			return err
 		}
 	}
@@ -76,9 +78,11 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 		return nil, err
 	}
 	distance := fmt.Sprintf("1 - cosineDistance(vector, %s::Array(Float32))", literal)
-	// GROUP BY obs_id: rows inserted before the delete-before-insert fix may
-	// still be duplicated; keep the best score per observation.
-	query := fmt.Sprintf("SELECT obs_id, max(%s) AS score FROM %s", distance, table)
+	// GROUP BY obs_id with argMax(..., updated_at): ReplacingMergeTree rows
+	// from before a merge (or a pending lightweight DELETE) are still visible
+	// without FINAL, and a stale vector would otherwise win with distance 0.
+	// argMax keeps the score of the newest version per observation.
+	query := fmt.Sprintf("SELECT obs_id, argMax(%s, updated_at) AS score FROM %s", distance, table)
 	params := map[string]string{"k": fmt.Sprint(topK)}
 	if hasThreshold {
 		query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)

@@ -248,6 +248,25 @@ func TestVectorQueryUsesCosineAndThreshold(t *testing.T) {
 	if !strings.Contains(fake.lastSQL, "cosineDistance") || !strings.Contains(fake.lastSQL, "vectors_drawer") {
 		t.Fatalf("query = %s", fake.lastSQL)
 	}
+	// argMax(..., updated_at): a stale pre-merge row must not win with
+	// distance 0 when the observation was re-embedded (no FINAL on vectors).
+	if !strings.Contains(fake.lastSQL, "argMax(") || !strings.Contains(fake.lastSQL, "updated_at") {
+		t.Fatalf("query must dedup by newest version: %s", fake.lastSQL)
+	}
+}
+
+func TestEnsureSchemaWeakViewMatchesPGPredicate(t *testing.T) {
+	fake := &chFake{}
+	newStore(t, fake)
+	joined := strings.Join(fake.statements, "\n")
+	for _, want := range []string{
+		"weak_observations", "pinned = 0", "superseded_by = ''",
+		"strength < 0.5", "saliency < 0.3",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("weak_observations definition missing %q", want)
+		}
+	}
 }
 
 func TestVectorDeleteUsesBoundIDs(t *testing.T) {

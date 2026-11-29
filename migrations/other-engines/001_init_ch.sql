@@ -306,7 +306,11 @@ ORDER BY (project, session_id, flushed_at);
 -- and FINAL is not allowed inside MVs anyway (rejected since 24.x).
 -- The VIEW dedups via FINAL on every read.
 
+-- Same predicate as archivable_observations in PG/SQLite (v0.3): a pinned or
+-- high-saliency observation must never be a decay candidate even if its
+-- strength is low.
 CREATE VIEW IF NOT EXISTS weak_observations AS
-SELECT id, project, type, strength, access_count, last_accessed, archived_at
+SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 FROM observations FINAL
-WHERE deleted_at = 0 AND archived_at = 0 AND strength < 0.5;
+WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
+  AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;

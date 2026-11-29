@@ -307,10 +307,14 @@ ORDER BY (project, session_id, flushed_at);
 -- and FINAL is not allowed inside MVs anyway (rejected since 24.x).
 -- The VIEW dedups via FINAL on every read.
 
+-- Same predicate as archivable_observations in PG/SQLite (v0.3): a pinned or
+-- high-saliency observation must never be a decay candidate even if its
+-- strength is low.
 CREATE VIEW IF NOT EXISTS weak_observations AS
-SELECT id, project, type, strength, access_count, last_accessed, archived_at
+SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 FROM observations FINAL
-WHERE deleted_at = 0 AND archived_at = 0 AND strength < 0.5;
+WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
+  AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;
 
 -- ── file: 001_init_pg.sql ─────────────────────────────────────────────
 -- ────────────────────────────────────────────────────────────────
@@ -622,6 +626,29 @@ CREATE VIEW archivable_observations AS
     AND pinned = false AND superseded_by IS NULL
     AND strength < 0.5 AND saliency < 0.3;
 
+-- ── file: 003_v0.9_ch.sql ─────────────────────────────────────────────
+-- 003_v0.9_ch.sql — ClickHouse: align weak_observations with the PG/SQLite
+-- archivable_observations view (v0.3 predicate).
+--
+-- A pinned or high-saliency observation must never be a decay candidate even
+-- when its strength is low. Previously the CH view filtered only on
+-- strength < 0.5, so pinned=1 / saliency>=0.3 rows leaked into GetWeak.
+--
+-- Run with: clickhouse-client --database ginapse --multiquery < 003_v0.9_ch.sql
+--
+-- NOTE: installs from before the view fix may have weak_observations as a
+-- MATERIALIZED VIEW; `DROP VIEW` errors on those. If this script fails with
+-- "is a materialized view", run first:
+--   DROP MATERIALIZED VIEW IF EXISTS weak_observations;
+
+DROP VIEW IF EXISTS weak_observations;
+
+CREATE VIEW weak_observations AS
+SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
+FROM observations FINAL
+WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
+  AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;
+
 -- ── file: 005_v0.5_edge_provenance_pg.sql ─────────────────────────────
 -- v0.5 — Edge provenance + rationale observations
 -- Postgres migration
@@ -682,6 +709,7 @@ OUTSIDE the directory wrangler reads.
 | `001_init_ch.sql` | ClickHouse |
 | `002_tei_udf.sql` | ClickHouse (doc: embedding app-side/outbox; las UDFs SQL no pueden llamar a TEI) |
 | `006_v0.6_session_keepalive_ch.sql` | ClickHouse |
+| `003_v0.9_ch.sql` | ClickHouse (weak_observations = predicado v0.3 de PG; DROP VIEW falla si era MV, ver cabecera) |
 | `001_init_pg.sql` | PostgreSQL |
 | `002_v0.3_pg.sql` | PostgreSQL |
 | `005_v0.5_edge_provenance_pg.sql` | PostgreSQL |

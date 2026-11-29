@@ -44,7 +44,7 @@ func buildClickHouseRuntime(forceTEI bool) (*backendRuntime, error) {
 		VectorDims: dims,
 	})
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w (no ClickHouse server available? use the default chdb backend — embedded engine, no server needed: GINAPSE_BACKEND=chdb)", err)
 	}
 
 	var embedder core.Embedder

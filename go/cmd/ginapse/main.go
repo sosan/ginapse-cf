@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	core "ginapse-go/internal/core"
@@ -85,15 +86,17 @@ func main() {
 		}
 	case "search", "stats", "decay", "doctor", "compact", "sync", "navigate", "enrich", "eval", "decide":
 		rest := os.Args[2:]
-		c, st, asched, err := buildProdCore()
+		rt, err := buildRuntime()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "[ginapse-go]", err)
 			os.Exit(1)
 		}
+		defer rt.close()
+		c := rt.core
 		if c.WorkingMemory() != nil {
 			defer c.WorkingMemory().Close() // stop the workingmem sweeper
 		}
-		defer asched.Wait() // drain pending embeds before exit
+		defer rt.sched.Wait() // drain pending embeds before exit
 		var cerr error
 		switch cmd {
 		case "search":
@@ -107,7 +110,11 @@ func main() {
 		case "compact":
 			cerr = runCompact(rest, c)
 		case "sync":
-			cerr = runSync(rest, st, c)
+			if rt.sqlite == nil {
+				cerr = fmt.Errorf("sync requires the local backend (sync_manifest lives in SQLite)")
+			} else {
+				cerr = runSync(rest, rt.sqlite, c)
+			}
 		case "navigate":
 			cerr = runNavigate(rest, c)
 		case "enrich":
@@ -152,38 +159,92 @@ func runFixtureMCP() error {
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }
 
-// runProdMCP — local production wiring (DB at $GINAPSE_DB or ~/.ginapse).
-// Returns the core + the async scheduler so callers can drain on exit.
+// backendRuntime — the wired core plus the closers for its adapters.
+// sqlite is nil for the self-hosted backend: the sync engine needs the
+// SQLite sync_manifest helpers and is local-only.
+type backendRuntime struct {
+	core   *core.GinapseCore
+	sqlite *storepkg.Store
+	sched  *schedpkg.AsyncScheduler
+	close  func()
+}
+
+// backendName — GINAPSE_BACKEND selects the storage backend:
+//
+//	local (default)   SQLite + HNSW-in-SQLite, in-process embedder
+//	selfhosted        Postgres + Qdrant (DATABASE_URL / QDRANT_URL)
+//	clickhouse        ClickHouse for store+vectors, TEI or local embedder
+//	clickhouse-tei    ClickHouse + TEI (fails fast if TEI is unreachable)
+func backendName() string {
+	return normalizeBackend(os.Getenv("GINAPSE_BACKEND"))
+}
+
+func normalizeBackend(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "local", "sqlite":
+		return "local"
+	case "selfhosted", "self-hosted", "postgres", "pg":
+		return "selfhosted"
+	case "clickhouse", "ch":
+		return "clickhouse"
+	case "clickhouse-tei", "ch-tei":
+		return "clickhouse-tei"
+	default:
+		return strings.ToLower(strings.TrimSpace(name))
+	}
+}
+
+// buildRuntime wires the core for the backend selected by GINAPSE_BACKEND.
+func buildRuntime() (*backendRuntime, error) {
+	return buildRuntimeFor(backendName())
+}
+
+func buildRuntimeFor(backend string) (*backendRuntime, error) {
+	switch backend {
+	case "local":
+		return buildLocalRuntime()
+	case "selfhosted":
+		return buildSelfHostedRuntime()
+	case "clickhouse", "clickhouse-tei":
+		return buildClickHouseRuntime(backend == "clickhouse-tei")
+	default:
+		return nil, fmt.Errorf("unknown backend %q (use local, selfhosted, clickhouse or clickhouse-tei)", backend)
+	}
+}
+
+// buildLocalRuntime — local production wiring (DB at $GINAPSE_DB or ~/.ginapse).
 // Tasks run fire-and-forget in goroutines (TS AsyncScheduler parity);
 // fixture-mode keeps its own inline stub scheduler.
-func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncScheduler, error) {
+func buildLocalRuntime() (*backendRuntime, error) {
 	dbPath := os.Getenv("GINAPSE_DB")
 	if dbPath == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("home dir: %w", err)
+			return nil, fmt.Errorf("home dir: %w", err)
 		}
 		dbPath = filepath.Join(home, ".ginapse", "ginapse.db")
 	}
 	if dir := filepath.Dir(dbPath); dir != "" {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return nil, nil, nil, fmt.Errorf("db dir: %w", err)
+			return nil, fmt.Errorf("db dir: %w", err)
 		}
 	}
 
 	st, err := storepkg.Open(dbPath, storepkg.SchemaSQL)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("open db: %w", err)
+		return nil, fmt.Errorf("open db: %w", err)
 	}
 
 	// Prod-only schema extension (Fase 4): session_ext table + the repaired
 	// archivable_observations view / pinned & saliency columns. Fixture-mode
 	// never runs this, keeping the parity harness byte-identical to TS.
 	if err := st.EnsureProdSchema(); err != nil {
-		return nil, nil, nil, err
+		st.Close()
+		return nil, err
 	}
 	if err := st.EnsureSessionExt(); err != nil {
-		return nil, nil, nil, err
+		st.Close()
+		return nil, err
 	}
 
 	// Vectors: SQLite table inside the main DB by default (Fase 2, with
@@ -192,13 +253,15 @@ func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncSchedul
 	if vecPath := os.Getenv("GINAPSE_VECTORS"); vecPath != "" {
 		fs, err := vectorpkg.OpenFile(vecPath)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("open vectors (legacy file): %w", err)
+			st.Close()
+			return nil, fmt.Errorf("open vectors (legacy file): %w", err)
 		}
 		vectors = fs
 	} else {
 		sv, err := vectorpkg.OpenSQLite(dbPath)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("open vectors (sqlite): %w", err)
+			st.Close()
+			return nil, fmt.Errorf("open vectors (sqlite): %w", err)
 		}
 		// One-time import from the legacy file if the table is empty.
 		if sv.Len() == 0 {
@@ -214,7 +277,8 @@ func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncSchedul
 
 	embedder, err := pickEmbedder()
 	if err != nil {
-		return nil, nil, nil, err
+		st.Close()
+		return nil, err
 	}
 	asched := schedpkg.NewAsync()
 	// Working memory: TS local.ts injects InMemoryWorkingMemory as the 5th
@@ -224,45 +288,162 @@ func buildProdCore() (*core.GinapseCore, *storepkg.Store, *schedpkg.AsyncSchedul
 	// Fase 7: decision engine from env (default heuristic; jev only when
 	// GINAPSE_DECISIONS=jev — guardrail 2).
 	c.SetDecisionEngine(decision.NewFromEnv())
-	return c, st, asched, nil
+	return &backendRuntime{
+		core: c, sqlite: st, sched: asched,
+		close: func() { _ = st.Close() },
+	}, nil
 }
 
-// runProdMCP — stdio MCP over the production wiring.
+// buildSelfHostedRuntime — Fase 8 self-hosted wiring: Postgres for the
+// relational/FTS port and Qdrant for the four palace levels.
+//
+//	psql $DATABASE_URL -f migrations/other-engines/001_init_pg.sql (+002/005/006)
+//	DATABASE_URL=postgres://... QDRANT_URL=http://localhost:6333 \
+//	  ginapse serve --backend selfhosted
+//
+// Vector dims default to the active embedder's dims; override with
+// GINAPSE_QDRANT_DIMS when an external embedder (Ollama/TEI) reports a
+// different size than it actually emits.
+func buildSelfHostedRuntime() (*backendRuntime, error) {
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		dsn = os.Getenv("GINAPSE_DATABASE_URL")
+	}
+	if dsn == "" {
+		return nil, fmt.Errorf("selfhosted backend requires DATABASE_URL (Postgres connection string)")
+	}
+	pg, err := storepkg.OpenPostgres(dsn)
+	if err != nil {
+		return nil, err
+	}
+
+	embedder, err := pickEmbedder()
+	if err != nil {
+		pg.Close()
+		return nil, err
+	}
+
+	dims := int(embedder.Dims())
+	if raw := os.Getenv("GINAPSE_QDRANT_DIMS"); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed <= 0 {
+			pg.Close()
+			return nil, fmt.Errorf("GINAPSE_QDRANT_DIMS: %q is not a positive integer", raw)
+		}
+		dims = parsed
+	}
+	vec, err := vectorpkg.OpenQdrant(vectorpkg.QdrantConfig{
+		URL:    os.Getenv("QDRANT_URL"),
+		APIKey: os.Getenv("QDRANT_API_KEY"),
+		Dims:   dims,
+	})
+	if err != nil {
+		pg.Close()
+		return nil, err
+	}
+
+	asched := schedpkg.NewAsync()
+	wm := workingmem.New()
+	c := core.NewGinapseCore(pg, vec, embedder, asched, wm)
+	c.SetDecisionEngine(decision.NewFromEnv())
+	fmt.Fprintf(os.Stderr, "[ginapse-go] selfhosted backend: postgres + qdrant (%dd, %s)\n", dims, embedder.ModelID())
+	// Keep every adapter's idempotent close: there is nothing to flush, but
+	// the working-memory sweeper and the HTTP pools must stop.
+	return &backendRuntime{
+		core: c, sqlite: nil, sched: asched,
+		close: func() { wm.Close(); _ = vec.Close(); _ = pg.Close() },
+	}, nil
+}
+
+// runProdMCP — stdio MCP over the selected backend.
 func runProdMCP() error {
-	c, _, asched, err := buildProdCore()
+	rt, err := buildRuntime()
 	if err != nil {
 		return err
 	}
-	srv := mcpserver.NewServer(c)
-	defer asched.Wait() // drain pending embeds/consolidations on stdio close
+	defer rt.close()
+	srv := mcpserver.NewServer(rt.core)
+	defer rt.sched.Wait() // drain pending embeds/consolidations on stdio close
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }
 
 // runServe — HTTP API + MCP-over-SSE (Fase 3), production wiring.
-// Port: argv[2] > $PORT > 7437 (TS original). Auth: $GINAPSE_TOKEN
-// (empty → dev mode, /api/* open).
+// Port: --port/argv > $PORT > 7437. Backend: --backend > $GINAPSE_BACKEND.
 func runServe() error {
 	if os.Getenv("GINAPSE_FIXTURE") == "1" {
 		return fmt.Errorf("serve: fixture mode is mcp-stdio only (parity harness)")
 	}
-	c, _, asched, err := buildProdCore()
+	backend, port, err := serveOptions(os.Args[2:])
 	if err != nil {
 		return err
 	}
-	port := httpapi.DefaultPort
-	if len(os.Args) > 2 {
-		if p, err := strconv.Atoi(os.Args[2]); err == nil {
-			port = p
-		}
-	} else if p := os.Getenv("PORT"); p != "" {
-		if n, err := strconv.Atoi(p); err == nil {
-			port = n
-		}
+	if backend == "" {
+		backend = backendName()
+	} else {
+		backend = normalizeBackend(backend)
 	}
+	rt, err := buildRuntimeFor(backend)
+	if err != nil {
+		return err
+	}
+	defer rt.close()
+	if rt.core.WorkingMemory() != nil {
+		defer rt.core.WorkingMemory().Close()
+	}
+	defer rt.sched.Wait()
 	decay, _ := time.ParseDuration(os.Getenv("GINAPSE_DECAY_INTERVAL"))
-	return httpapi.Start(c, httpapi.Config{
+	return httpapi.Start(rt.core, httpapi.Config{
 		Port:          port,
 		Token:         os.Getenv("GINAPSE_TOKEN"),
 		DecayInterval: decay,
-	}, asched)
+	}, rt.sched)
+}
+
+func serveOptions(args []string) (backend string, port int, err error) {
+	port = httpapi.DefaultPort
+	if raw := os.Getenv("PORT"); raw != "" {
+		if parsed, parseErr := strconv.Atoi(raw); parseErr == nil {
+			port = parsed
+		}
+	}
+	for i := 0; i < len(args); i++ {
+		if value, ok := strings.CutPrefix(args[i], "--backend="); ok {
+			if value == "" {
+				return "", 0, fmt.Errorf("--backend needs a value")
+			}
+			backend = value
+			continue
+		}
+		if value, ok := strings.CutPrefix(args[i], "--port="); ok {
+			port, err = strconv.Atoi(value)
+			if err != nil || port <= 0 {
+				return "", 0, fmt.Errorf("invalid --port %q", value)
+			}
+			continue
+		}
+		switch args[i] {
+		case "--backend", "-backend":
+			if i+1 >= len(args) {
+				return "", 0, fmt.Errorf("--backend needs a value")
+			}
+			i++
+			backend = args[i]
+		case "--port", "-port":
+			if i+1 >= len(args) {
+				return "", 0, fmt.Errorf("--port needs a value")
+			}
+			i++
+			port, err = strconv.Atoi(args[i])
+			if err != nil || port <= 0 {
+				return "", 0, fmt.Errorf("invalid --port %q", args[i])
+			}
+		default:
+			parsed, parseErr := strconv.Atoi(args[i])
+			if parseErr != nil || parsed <= 0 {
+				return "", 0, fmt.Errorf("unknown serve option %q", args[i])
+			}
+			port = parsed
+		}
+	}
+	return backend, port, nil
 }

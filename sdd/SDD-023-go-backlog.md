@@ -16,17 +16,15 @@ TS está congelado post-paridad; features nuevas son Go-only.
 - Go-only ya hecho: `internal/eval` (Fase 6), `internal/decision` + `decide` (Fase 7),
   `go/scripts/start.sh`, `make release` (5 binarios estáticos en `dist/`).
 
-## 2. Entrypoints TS sin equivalente Go (pendiente)
+## 2. Entrypoints TS sin equivalente Go — PARCIAL (Fases 8–9 hechas)
 
-Go solo tiene SQLite + HNSW-in-SQLite (`internal/store`, `internal/vector/sqlitevec.go`).
-
-| TS entrypoint | Estado Go | Trabajo |
+| TS entrypoint | Estado Go | Notas |
 |---|---|---|
-| `self-hosted.ts` (Postgres + Qdrant) | ❌ no portado | Adapter `IStore` sobre Postgres + `IVectorStore` sobre Qdrant; entrypoint `ginapse serve --backend selfhosted` |
-| `clickhouse.ts` (+`clickhouse-tei.ts`) | ❌ no portado | Adapter sobre ClickHouse (driver HTTP nativo); TEI vía Ollama |
-| `hybrid.ts` (+`hybrid-tei.ts`) | ❌ no portado | ClickHouse (hot) + ScyllaDB (cold) vía puertos existentes |
-| `worker.ts` / `mcp-do.ts` | ⛔ N/A por diseño | Cloudflare Workers + Durable Objects siguen en TS (wrangler); el binario Go no los reemplaza |
-| `hono/` REST (23 rutas) | ⚠️ parcial | Go `internal/httpapi` expone 12 rutas `mem_*`; faltan ~11 (p.ej. `/mem/health`, `/mem/session/keep-alive`, `/observations/:id`, `/related/:id`, `/sync/manifest`, `/sessions/:id/end`, `/project`, `/context/:project`, `/doctor/:project`, `/timeline/:id`) |
+| `self-hosted.ts` (Postgres + Qdrant) | ✅ `GINAPSE_BACKEND=selfhosted` | `internal/store/postgres.go` + `internal/vector/qdrant.go`; compose `docker/docker-compose.selfhosted.yml` (añadido — faltaba, era el drift) |
+| `clickhouse.ts` / `clickhouse-tei.ts` | ✅ `GINAPSE_BACKEND=clickhouse[-tei]` | `internal/clickhouse` (Store+Vectors vía HTTP API); verificado contra CH 24 real (save/search/stats); TEI cubierto con httptest (descarga de modelo bloqueada en sandbox) |
+| `hybrid.ts` (ClickHouse + ScyllaDB) | ❌ no portado | ScyllaStore (304 líneas TS) pendiente; comp compose `single-dc.yml` ya corregido (rutas de migraciones) |
+| `worker.ts` / `mcp-do.ts` | ⛔ N/A por diseño | Cloudflare Workers + DO siguen en TS |
+| `hono/` REST (23 rutas) | ⚠️ parcial | Go `internal/httpapi` expone 12 rutas `mem_*`; faltan ~11 |
 
 ## 3. Deuda técnica explícita
 
@@ -50,10 +48,10 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
 
 ## 5. Roadmap post-paridad sugerido (orden)
 
-1. Completar REST hono faltante en `internal/httpapi` (barato, cierra superficie pública).
-2. Fix `panic` en `mcp/server.go` + relation decay pass.
-3. Adapter Postgres+Qdrant (`self-hosted`) — primero de los backends externos.
-4. ClickHouse / hybrid (solo si hay despliegue self-hosted real que lo pida).
+1. ~~Backends externos~~ ✅ Fases 8–9: Postgres+Qdrant y ClickHouse(+TEI) hechos.
+2. Completar REST hono faltante en `internal/httpapi` (barato, cierra superficie pública).
+3. Fix `panic` en `mcp/server.go` + relation decay pass.
+4. Hybrid ClickHouse+ScyllaDB (`single-dc.yml`) — solo si hay despliegue real que lo pida.
 5. Integración del decision engine en 1–2 puntos (empezar por classify_ingest, el de
    menor riesgo) con gate de eval R@k/P@k antes de tocar re-ranking.
 

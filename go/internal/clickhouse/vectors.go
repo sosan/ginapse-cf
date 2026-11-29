@@ -1,0 +1,113 @@
+package clickhouse
+
+import (
+	"fmt"
+
+	"ginapse-go/internal/core"
+)
+
+// Vectors implements core.Vectors over the four ClickHouse vector tables.
+//
+// It is a thin wrapper instead of methods on Store because core.Store and
+// core.Vectors both declare Delete with different signatures
+// (Delete(id, hard) vs Delete(ids)), which one Go type cannot satisfy.
+type Vectors struct {
+	store *Store
+}
+
+// Vectors returns the vector-store view of this ClickHouse instance.
+func (s *Store) Vectors() *Vectors { return &Vectors{store: s} }
+
+var _ core.Vectors = (*Vectors)(nil)
+
+func (v *Vectors) Insert(id string, e core.EmbeddingMap) error {
+	return v.store.insertVector(id, e)
+}
+
+func (v *Vectors) Query(embedding []float64, level string, topK int, threshold float64, hasThreshold bool) ([]core.VectorMatch, error) {
+	return v.store.queryVector(embedding, level, topK, threshold, hasThreshold)
+}
+
+func (v *Vectors) Delete(ids []string) error {
+	return v.store.deleteVectors(ids)
+}
+
+// insertVector — one row per palace level, in the level's vector table.
+func (s *Store) insertVector(id string, e core.EmbeddingMap) error {
+	levels := map[string][]float64{
+		"root": e.Root, "wing": e.Wing, "room": e.Room, "drawer": e.Drawer,
+	}
+	for _, level := range []string{"root", "wing", "room", "drawer"} {
+		vector := levels[level]
+		if len(vector) == 0 {
+			continue
+		}
+		if len(vector) != s.dims {
+			return fmt.Errorf("clickhouse: %s vector has %d dims; index expects %d (set CLICKHOUSE_VECTOR_DIMS / TEI_DIMS)", level, len(vector), s.dims)
+		}
+		row := map[string]any{"obs_id": id, "vector": vector}
+		if err := s.insertRows(vectorTables[level], []string{"obs_id", "vector"}, []map[string]any{row}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// queryVector — cosine similarity. ClickHouse cosineDistance is a distance
+// (lower = closer), so the score is 1 - distance, matching the other adapters
+// (higher = better).
+func (s *Store) queryVector(embedding []float64, level string, topK int, threshold float64, hasThreshold bool) ([]core.VectorMatch, error) {
+	table, ok := s.tableFor(level)
+	if !ok {
+		return []core.VectorMatch{}, nil
+	}
+	if topK <= 0 || len(embedding) != s.dims {
+		return []core.VectorMatch{}, nil
+	}
+	literal, err := s.vectorLiteral(embedding)
+	if err != nil {
+		return nil, err
+	}
+	distance := fmt.Sprintf("1 - cosineDistance(vector, %s::Array(Float32))", literal)
+	query := fmt.Sprintf("SELECT obs_id, %s AS score FROM %s", distance, table)
+	params := map[string]string{"k": fmt.Sprint(topK)}
+	if hasThreshold {
+		query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
+		params["threshold"] = fmt.Sprintf("%g", threshold)
+	}
+	query += " ORDER BY score DESC LIMIT {k:UInt64}"
+
+	rows, err := s.selectMaps(query, params)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]core.VectorMatch, 0, len(rows))
+	for _, row := range rows {
+		id := toString(row["obs_id"])
+		if id == "" {
+			continue
+		}
+		out = append(out, core.VectorMatch{ID: id, Score: toFloat64(row["score"])})
+	}
+	return out, nil
+}
+
+func (s *Store) deleteVectors(ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	params := map[string]string{}
+	placeholders := make([]string, 0, len(ids))
+	for i, id := range ids {
+		name := fmt.Sprintf("id%d", i)
+		params[name] = id
+		placeholders = append(placeholders, "{"+name+":String}")
+	}
+	list := joinComma(placeholders)
+	for _, level := range []string{"root", "wing", "room", "drawer"} {
+		if err := s.exec("DELETE FROM "+vectorTables[level]+" WHERE obs_id IN ("+list+")", params); err != nil {
+			return err
+		}
+	}
+	return nil
+}

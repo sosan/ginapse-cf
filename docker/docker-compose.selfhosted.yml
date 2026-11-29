@@ -1,0 +1,53 @@
+# Ginapse self-hosted — PostgreSQL + Qdrant (Go Fase 8)
+#
+# Start from the repository root:
+#   docker compose -f docker/docker-compose.selfhosted.yml up -d
+#
+# PostgreSQL applies the versioned migrations on first initialization. Existing
+# volumes are not migrated automatically; apply new migration files manually.
+# Run Ginapse on the host with:
+#   DATABASE_URL=postgres://ginapse:changeme@localhost:5432/ginapse?sslmode=disable \
+#   QDRANT_URL=http://localhost:6333 GINAPSE_BACKEND=selfhosted ginapse serve
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: ginapse-postgres
+    restart: unless-stopped
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ginapse}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+      POSTGRES_DB: ${POSTGRES_DB:-ginapse}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ../migrations/other-engines/001_init_pg.sql:/docker-entrypoint-initdb.d/001_init_pg.sql:ro
+      - ../migrations/other-engines/002_v0.3_pg.sql:/docker-entrypoint-initdb.d/002_v0.3_pg.sql:ro
+      - ../migrations/other-engines/005_v0.5_edge_provenance_pg.sql:/docker-entrypoint-initdb.d/005_v0.5_edge_provenance_pg.sql:ro
+      - ../migrations/other-engines/006_v0.6_session_keepalive_pg.sql:/docker-entrypoint-initdb.d/006_v0.6_session_keepalive_pg.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: ginapse-qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrant-data:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c ':> /dev/tcp/127.0.0.1/6333' || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+volumes:
+  postgres-data:
+  qdrant-data:

@@ -113,6 +113,59 @@ separados (cos entre dims distintas = 0, ya gestionado).
 - Postgres gestionado (p. ej. **tigerdata.com**, pgvector) es opción del modo
   self-hosted TS (`DATABASE_URL`), no del binario Go — ver `.env.example`.
 
+## Backends externos (Fases 8–9)
+
+`GINAPSE_BACKEND` elige el almacenamiento. Sin él, todo sigue siendo SQLite
+local (comportamiento histórico, incluido el harness de paridad).
+
+| Backend | Store | Vectores | Embedder |
+|---|---|---|---|
+| `local` (default) | SQLite | HNSW en SQLite | `GINAPSE_EMBEDDER` |
+| `selfhosted` | Postgres | Qdrant | `GINAPSE_EMBEDDER` |
+| `clickhouse` | ClickHouse | ClickHouse (`vectors_*`) | TEI si `TEI_URL`, si no `GINAPSE_EMBEDDER` |
+| `clickhouse-tei` | ClickHouse | ClickHouse (`vectors_*`) | TEI obligatorio (falla si no responde) |
+
+### Postgres + Qdrant (Fase 8)
+
+```bash
+docker compose -f docker/docker-compose.selfhosted.yml up -d
+DATABASE_URL='postgres://ginapse:changeme@localhost:5432/ginapse?sslmode=disable' \
+QDRANT_URL=http://localhost:6333 \
+  go/bin/ginapse serve --backend selfhosted
+```
+
+- El compose aplica `001/002/005/006` de `migrations/other-engines/` al crear
+  el volumen; en volúmenes existentes hay que aplicarlas a mano.
+- `GINAPSE_QDRANT_DIMS` (default: `Dims()` del embedder) debe coincidir con el
+  tamaño real de los vectores; si no, el insert falla con un mensaje explícito.
+- `sync` sigue siendo solo-local (`sync_manifest` vive en SQLite).
+
+### ClickHouse + TEI (Fase 9)
+
+```bash
+docker compose -f docker/docker-compose.clickhouse-tei.yml up -d
+CLICKHOUSE_URL=http://127.0.0.1:8123 CLICKHOUSE_DB=ginapse \
+CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+  go/bin/ginapse serve --backend clickhouse-tei
+```
+
+- Un solo ClickHouse sirve `Store` y `Vectors`; los vectores van a
+  `vectors_root|wing|room|drawer`.
+- El adaptador crea la base, las tablas base, las columnas de compatibilidad
+  (`saliency`, `pinned`, `superseded_by`, `last_activity`, `beliefs`) y la vista
+  `weak_observations` de forma idempotente al arrancar. No depende del
+  `docker-entrypoint-initdb.d` del compose, que en ClickHouse 24 ejecuta el SQL
+  contra `default` y falla en su `MATERIALIZED VIEW ... FINAL`.
+- Sin índice ANN por defecto: ClickHouse 24.10 eliminó `usearch`/`annoy` y
+  `vector_similarity` aún exige `allow_experimental_vector_similarity_index`.
+  La búsqueda usa `cosineDistance` exacto (`1 - distance` = score), portable
+  entre versiones.
+- `CLICKHOUSE_VECTOR_DIMS` (default 768) debe coincidir con `TEI_DIMS` y con el
+  embedder local si no hay TEI.
+- `TEI_AUTO_EMBED` (UDFs + materialized views en ClickHouse) no está portado:
+  el camino soportado es que la app llame a TEI y escriba los vectores.
+
 ## `serve` HTTP (Fase 3)
 
 `go/bin/ginapse serve [port]` — puerto: argv > `$PORT` > **7437** (original).

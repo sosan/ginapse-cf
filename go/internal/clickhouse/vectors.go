@@ -33,6 +33,9 @@ func (v *Vectors) Delete(ids []string) error {
 }
 
 // insertVector — one row per palace level, in the level's vector table.
+// The vector tables are plain MergeTree (ORDER BY obs_id): re-embedding an
+// observation would duplicate its rows and the query would return it twice,
+// so delete the existing rows first (lightweight DELETE).
 func (s *Store) insertVector(id string, e core.EmbeddingMap) error {
 	levels := map[string][]float64{
 		"root": e.Root, "wing": e.Wing, "room": e.Room, "drawer": e.Drawer,
@@ -44,6 +47,10 @@ func (s *Store) insertVector(id string, e core.EmbeddingMap) error {
 		}
 		if len(vector) != s.dims {
 			return fmt.Errorf("clickhouse: %s vector has %d dims; index expects %d (set CLICKHOUSE_VECTOR_DIMS / TEI_DIMS)", level, len(vector), s.dims)
+		}
+		if err := s.exec("DELETE FROM "+vectorTables[level]+" WHERE obs_id = {id:String}",
+			map[string]string{"id": id}); err != nil {
+			return err
 		}
 		row := map[string]any{"obs_id": id, "vector": vector}
 		if err := s.insertRows(vectorTables[level], []string{"obs_id", "vector"}, []map[string]any{row}); err != nil {
@@ -69,13 +76,15 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 		return nil, err
 	}
 	distance := fmt.Sprintf("1 - cosineDistance(vector, %s::Array(Float32))", literal)
-	query := fmt.Sprintf("SELECT obs_id, %s AS score FROM %s", distance, table)
+	// GROUP BY obs_id: rows inserted before the delete-before-insert fix may
+	// still be duplicated; keep the best score per observation.
+	query := fmt.Sprintf("SELECT obs_id, max(%s) AS score FROM %s", distance, table)
 	params := map[string]string{"k": fmt.Sprint(topK)}
 	if hasThreshold {
 		query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
 		params["threshold"] = fmt.Sprintf("%g", threshold)
 	}
-	query += " ORDER BY score DESC LIMIT {k:UInt64}"
+	query += " GROUP BY obs_id ORDER BY score DESC LIMIT {k:UInt64}"
 
 	rows, err := s.selectMaps(query, params)
 	if err != nil {

@@ -166,6 +166,15 @@ func applyPatch(row map[string]any, patch map[string]any) {
 		if key == "id" {
 			continue
 		}
+		// CH integer columns (pinned, counts) reject JSON booleans.
+		if b, ok := value.(bool); ok {
+			if b {
+				row[key] = 1
+			} else {
+				row[key] = 0
+			}
+			continue
+		}
 		if values, ok := value.([]string); ok {
 			encoded, _ := marshalJSONArray(values)
 			row[key] = encoded
@@ -237,18 +246,23 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 	}
 
 	scoreParts := make([]string, 0, len(terms))
+	tokenConds := make([]string, 0, len(terms))
 	for i, term := range terms {
 		name := fmt.Sprintf("t%d", i)
 		params[name] = term
 		placeholder := "{" + name + ":String}"
 		// Bloom-filter fast path plus a substring fallback: hasToken misses
 		// punctuation and partial words.
-		conditions = append(conditions, fmt.Sprintf(
+		tokenConds = append(tokenConds, fmt.Sprintf(
 			"(hasToken(title, %[1]s) OR hasToken(content, %[1]s) OR positionCaseInsensitiveUTF8(title, %[1]s) > 0 OR positionCaseInsensitiveUTF8(content, %[1]s) > 0)",
 			placeholder))
 		scoreParts = append(scoreParts, fmt.Sprintf(
 			"((positionCaseInsensitiveUTF8(title, %[1]s) > 0) * 2 + (positionCaseInsensitiveUTF8(content, %[1]s) > 0))",
 			placeholder))
+	}
+	// TS semantics: ONE OR group over all terms (match ANY term), not AND.
+	if len(tokenConds) > 0 {
+		conditions = append(conditions, "("+strings.Join(tokenConds, " OR ")+")")
 	}
 	scoreExpr := "1"
 	if len(scoreParts) > 0 {

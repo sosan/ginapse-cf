@@ -133,7 +133,9 @@ func (s *Store) EnsureSchema() error {
 			created_at      Int64,
 			updated_at      Int64,
 			INDEX idx_title_fts   title   TYPE tokenbf_v1(8192, 3, 0) GRANULARITY 4,
-			INDEX idx_content_fts content TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4
+			INDEX idx_content_fts content TYPE tokenbf_v1(32768, 3, 0) GRANULARITY 4,
+			INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0) GRANULARITY 4,
+			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
 		PRIMARY KEY (project, type, created_at)
@@ -213,7 +215,7 @@ func (s *Store) EnsureSchema() error {
 		ORDER BY (dataset_id, created_at, id)`,
 		`CREATE VIEW IF NOT EXISTS weak_observations AS
 		SELECT id, project, type, strength, access_count, last_accessed, archived_at
-		FROM observations
+		FROM observations FINAL
 		WHERE deleted_at = 0 AND archived_at = 0 AND strength < 0.5`,
 	}
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
@@ -245,6 +247,14 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64 DEFAULT 0",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed String DEFAULT '[]'",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id String DEFAULT ''",
+		// Lookup columns absent from ORDER BY (project, type, created_at, id):
+		// without these, GetByID / FindByHash / FindByTopicKey / Timeline /
+		// GetObsByRoom are full scans on top of a FINAL dedup merge.
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_id id TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_room room TYPE bloom_filter(0.01) GRANULARITY 1",
 		`CREATE TABLE IF NOT EXISTS beliefs
 		(
 			id              String,

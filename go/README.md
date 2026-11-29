@@ -113,17 +113,43 @@ separados (cos entre dims distintas = 0, ya gestionado).
 - Postgres gestionado (p. ej. **tigerdata.com**, pgvector) es opción del modo
   self-hosted TS (`DATABASE_URL`), no del binario Go — ver `.env.example`.
 
-## Backends externos (Fases 8–9)
+## Backends (Go)
 
-`GINAPSE_BACKEND` elige el almacenamiento. Sin él, todo sigue siendo SQLite
-local (comportamiento histórico, incluido el harness de paridad).
+`GINAPSE_BACKEND` elige el almacenamiento (también `--backend` en `serve`).
+El harness de paridad (`GINAPSE_FIXTURE=1`) no usa ninguno: va con stubs.
 
 | Backend | Store | Vectores | Embedder |
 |---|---|---|---|
-| `local` (default) | SQLite | HNSW en SQLite | `GINAPSE_EMBEDDER` |
+| `chdb` (default) | ClickHouse embebido (chDB) en `$CHDB_PATH` | `vectors_*` en el mismo engine | `GINAPSE_EMBEDDER`, o TEI si `TEI_URL` |
+| `chdb-tei` | igual que `chdb` | igual | TEI obligatorio (falla si no responde) |
+| `local` | SQLite | HNSW en SQLite | `GINAPSE_EMBEDDER` |
 | `selfhosted` | Postgres | Qdrant | `GINAPSE_EMBEDDER` |
-| `clickhouse` | ClickHouse | ClickHouse (`vectors_*`) | TEI si `TEI_URL`, si no `GINAPSE_EMBEDDER` |
-| `clickhouse-tei` | ClickHouse | ClickHouse (`vectors_*`) | TEI obligatorio (falla si no responde) |
+| `clickhouse` | ClickHouse remoto (HTTP) | ClickHouse (`vectors_*`) | TEI si `TEI_URL`, si no `GINAPSE_EMBEDDER` |
+| `clickhouse-tei` | ClickHouse remoto | ClickHouse (`vectors_*`) | TEI obligatorio |
+
+### chDB embebido (default)
+
+```bash
+go/bin/ginapse serve            # datos en ~/.ginapse/chdb, engine in-process
+CHDB_PATH=/tmp/test CHDB_DB=ginapse go/bin/ginapse mcp
+```
+
+- Motor ClickHouse embebido vía [chdb-go](https://github.com/chdb-io/chdb-go):
+  el binario crece ~113MB (engine comprimido, extraído a caché en el primer
+  uso). Build slim sin engine: `go build -tags chdb_system_engine` + libchdb
+  del sistema (`curl -sL https://lib.chdb.io | bash`) o `CHDB_LIB_PATH`.
+- Requiere CPU con **AVX2+** (el engine 26.x muere con SIGILL en CPUs
+  anteriores). En CI/tests el engine real solo se toca con
+  `GINAPSE_CHDB_LIVE=1` (`internal/chdb`); el resto usa driver falso.
+- `internal/chdb` implementa `clickhouse.Querier` sobre `database/sql`, así
+  que schema y semántica son idénticos al backend ClickHouse remoto
+  (`EnsureSchema`, upserts por `ReplacingMergeTree`, `{name:Type}` → `?`).
+- Cada conexión pooleada es una sesión nativa; el conector hace `USE <db>`
+  en cada `Connect`. Los INSERT van con el body JSONEachRow inline (sin args,
+  para que `?` en el contenido no se interpole).
+- `sync` sigue siendo solo-local (`sync_manifest` vive en SQLite).
+
+### Postgres + Qdrant, ClickHouse remoto (Fases 8–9)
 
 ### Postgres + Qdrant (Fase 8)
 

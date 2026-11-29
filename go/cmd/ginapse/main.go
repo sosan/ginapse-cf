@@ -12,11 +12,13 @@
 //	                     from tests/parity/seed.ts + deterministic stub
 //	                     embedder/vectors/scheduler. Used exclusively by the
 //	                     parity harness; never touches ~/.ginapse.
-//	otherwise          → local production wiring: ~/.ginapse/ginapse.db (or
-//	                     $GINAPSE_DB), JSON-file vector store, in-process
-//	                     FastEmbed embedder (no external server; GINAPSE_EMBEDDER
-//	                     =fastembed|ollama|hash) with offline-hash degraded
-//	                     fallback.
+//	otherwise          → production wiring per GINAPSE_BACKEND: chdb (default,
+//	                     embedded ClickHouse in ~/.ginapse/chdb), local
+//	                     (SQLite at $GINAPSE_DB), selfhosted, clickhouse.
+//	                     Embedder: in-process FastEmbed (no external server;
+//	                     GINAPSE_EMBEDDER=fastembed|ollama|hash) with
+//	                     offline-hash degraded fallback, or TEI when TEI_URL
+//	                     is set.
 package main
 
 import (
@@ -171,17 +173,21 @@ type backendRuntime struct {
 
 // backendName — GINAPSE_BACKEND selects the storage backend:
 //
-//	local (default)   SQLite + HNSW-in-SQLite, in-process embedder
+//	chdb (default)    embedded ClickHouse (chDB) in-process, $CHDB_PATH
+//	local             SQLite + HNSW-in-SQLite, in-process embedder
 //	selfhosted        Postgres + Qdrant (DATABASE_URL / QDRANT_URL)
-//	clickhouse        ClickHouse for store+vectors, TEI or local embedder
-//	clickhouse-tei    ClickHouse + TEI (fails fast if TEI is unreachable)
+//	clickhouse        remote ClickHouse for store+vectors, TEI or local embedder
+//	clickhouse-tei    remote ClickHouse + TEI (fails fast if TEI is unreachable)
+//	chdb-tei          embedded chDB + TEI (fails fast if TEI is unreachable)
 func backendName() string {
 	return normalizeBackend(os.Getenv("GINAPSE_BACKEND"))
 }
 
 func normalizeBackend(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "local", "sqlite":
+	case "", "chdb":
+		return "chdb"
+	case "local", "sqlite":
 		return "local"
 	case "selfhosted", "self-hosted", "postgres", "pg":
 		return "selfhosted"
@@ -189,6 +195,8 @@ func normalizeBackend(name string) string {
 		return "clickhouse"
 	case "clickhouse-tei", "ch-tei":
 		return "clickhouse-tei"
+	case "chdb-tei":
+		return "chdb-tei"
 	default:
 		return strings.ToLower(strings.TrimSpace(name))
 	}
@@ -201,6 +209,8 @@ func buildRuntime() (*backendRuntime, error) {
 
 func buildRuntimeFor(backend string) (*backendRuntime, error) {
 	switch backend {
+	case "chdb", "chdb-tei":
+		return buildChdbRuntime(backend == "chdb-tei")
 	case "local":
 		return buildLocalRuntime()
 	case "selfhosted":
@@ -208,7 +218,7 @@ func buildRuntimeFor(backend string) (*backendRuntime, error) {
 	case "clickhouse", "clickhouse-tei":
 		return buildClickHouseRuntime(backend == "clickhouse-tei")
 	default:
-		return nil, fmt.Errorf("unknown backend %q (use local, selfhosted, clickhouse or clickhouse-tei)", backend)
+		return nil, fmt.Errorf("unknown backend %q (use chdb, local, selfhosted, clickhouse, clickhouse-tei or chdb-tei)", backend)
 	}
 }
 

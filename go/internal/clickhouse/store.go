@@ -15,7 +15,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -26,24 +25,22 @@ import (
 )
 
 type Config struct {
-	URL        string // http://localhost:8123
+	URL        string // http://localhost:8123 (HTTP transport only)
 	Database   string // ginapse
 	User       string // ginapse
 	Password   string
-	VectorDims int           // must match the usearch index dims (schema: 768)
-	Timeout    time.Duration // default 15s
+	VectorDims int           // must match the vector index dims (schema: 768)
+	Timeout    time.Duration // default 15s (HTTP transport only)
 }
 
 type Store struct {
-	baseURL  string
+	q        Querier
 	database string
-	user     string
-	password string
 	dims     int
-	client   *http.Client
 }
 
-// Open verifies connectivity and prepares the compatibility schema.
+// Open connects over the ClickHouse HTTP API, verifies connectivity and
+// prepares the compatibility schema.
 func Open(cfg Config) (*Store, error) {
 	base := strings.TrimRight(strings.TrimSpace(cfg.URL), "/")
 	if base == "" {
@@ -53,45 +50,28 @@ func Open(cfg Config) (*Store, error) {
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" {
 		return nil, fmt.Errorf("clickhouse: invalid URL %q", cfg.URL)
 	}
-	if cfg.Database == "" {
-		cfg.Database = "default"
-	}
 	if cfg.User == "" {
 		cfg.User = "default"
-	}
-	if cfg.VectorDims <= 0 {
-		cfg.VectorDims = 768
 	}
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = 15 * time.Second
 	}
-	s := &Store{
+	hq := &httpQuerier{
 		baseURL:  base,
-		database: cfg.Database,
 		user:     cfg.User,
 		password: cfg.Password,
-		dims:     cfg.VectorDims,
 		client:   &http.Client{Timeout: cfg.Timeout},
 	}
-	if _, err := s.scalarIntIn("default", "SELECT 1"); err != nil {
-		return nil, fmt.Errorf("connect to clickhouse: %w", err)
-	}
-	if s.database != "default" {
-		if !validIdentifier(s.database) {
-			return nil, fmt.Errorf("clickhouse: invalid database name %q", s.database)
-		}
-		if err := s.execIn("default", "CREATE DATABASE IF NOT EXISTS "+s.database); err != nil {
-			return nil, fmt.Errorf("clickhouse: create database %q: %w", s.database, err)
-		}
-	}
-	if err := s.EnsureSchema(); err != nil {
-		return nil, err
-	}
-	return s, nil
+	return NewWithQuerier(cfg, hq)
 }
 
 func (s *Store) Close() error {
-	s.client.CloseIdleConnections()
+	if s.q == nil {
+		return nil
+	}
+	if c, ok := s.q.(interface{ Close() error }); ok {
+		return c.Close()
+	}
 	return nil
 }
 
@@ -327,6 +307,10 @@ func (s *Store) EnsureSchema() error {
 	return nil
 }
 
+func errInvalidDatabase(name string) error {
+	return fmt.Errorf("clickhouse: invalid database name %q", name)
+}
+
 // validIdentifier — database names are interpolated into DDL; allow only
 // unquoted ClickHouse identifier characters.
 func validIdentifier(value string) bool {
@@ -342,70 +326,26 @@ func validIdentifier(value string) bool {
 	return true
 }
 
-// ── HTTP plumbing ────────────────────────────────────────────────
-
-func (s *Store) endpointIn(database string, params map[string]string) string {
-	values := url.Values{}
-	values.Set("database", database)
-	for k, v := range params {
-		values.Set(k, v)
-	}
-	return s.baseURL + "/?" + values.Encode()
-}
-
-// do sends a statement in the body, or data for a query passed as the `query`
-// parameter (INSERT ... FORMAT JSONEachRow).
-func (s *Store) do(ctx context.Context, query string, params map[string]string, data string) (string, error) {
-	return s.doIn(ctx, s.database, query, params, data)
-}
-
-func (s *Store) doIn(ctx context.Context, database, query string, params map[string]string, data string) (string, error) {
-	values := map[string]string{}
-	for k, v := range params {
-		values["param_"+k] = v
-	}
-	var body io.Reader
-	if data != "" {
-		values["query"] = query
-		body = strings.NewReader(data)
-	} else {
-		body = strings.NewReader(query)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.endpointIn(database, values), body)
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("X-ClickHouse-User", s.user)
-	if s.password != "" {
-		req.Header.Set("X-ClickHouse-Key", s.password)
-	}
-	if data != "" {
-		req.Header.Set("Content-Type", "application/json")
-	} else {
-		req.Header.Set("Content-Type", "text/plain; charset=utf-8")
-	}
-	resp, err := s.client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("clickhouse request: %w", err)
-	}
-	defer resp.Body.Close()
-	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("clickhouse %s: %s", resp.Status, strings.TrimSpace(string(payload)))
-	}
-	return string(payload), nil
-}
+// ── transport wrappers ───────────────────────────────────────────
+// The Store methods below keep their historical signatures; the actual
+// transport lives in the Querier (HTTP in http.go, chDB in internal/chdb).
 
 func (s *Store) exec(query string, params map[string]string) error {
-	_, err := s.do(context.Background(), query, params, "")
-	return err
+	return s.q.Exec(context.Background(), s.database, query, params)
 }
 
 // execIn — run a statement against another database (used to create the
 // target database itself).
 func (s *Store) execIn(database, query string) error {
-	_, err := s.doIn(context.Background(), database, query, nil, "")
-	return err
+	return s.q.Exec(context.Background(), database, query, nil)
+}
+
+func (s *Store) execData(query, data string) error {
+	return s.q.ExecData(context.Background(), s.database, query, data)
+}
+
+func (s *Store) selectMaps(query string, params map[string]string) ([]map[string]any, error) {
+	return s.q.SelectMaps(context.Background(), s.database, query, params)
 }
 
 func (s *Store) scalarIntIn(database, query string, params ...map[string]string) (int64, error) {
@@ -413,65 +353,7 @@ func (s *Store) scalarIntIn(database, query string, params ...map[string]string)
 	if len(params) > 0 {
 		p = params[0]
 	}
-	rows, err := s.selectMapsIn(database, query, p)
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 {
-		return 0, nil
-	}
-	for _, v := range rows[0] {
-		return toInt64(v), nil
-	}
-	return 0, nil
-}
-
-func (s *Store) selectMapsIn(database, query string, params map[string]string) ([]map[string]any, error) {
-	if !strings.Contains(query, "FORMAT ") {
-		query += " FORMAT JSONEachRow"
-	}
-	text, err := s.doIn(context.Background(), database, query, params, "")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	out := make([]map[string]any, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var row map[string]any
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("clickhouse: decode row: %w", err)
-		}
-		out = append(out, row)
-	}
-	return out, nil
-}
-
-func (s *Store) selectMaps(query string, params map[string]string) ([]map[string]any, error) {
-	if !strings.Contains(query, "FORMAT ") {
-		query += " FORMAT JSONEachRow"
-	}
-	text, err := s.do(context.Background(), query, params, "")
-	if err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.TrimSpace(text), "\n")
-	out := make([]map[string]any, 0, len(lines))
-	for _, line := range lines {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		var row map[string]any
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return nil, fmt.Errorf("clickhouse: decode row: %w", err)
-		}
-		out = append(out, row)
-	}
-	return out, nil
+	return s.q.ScalarInt(context.Background(), database, query, p)
 }
 
 func (s *Store) insertRows(table string, columns []string, rows []map[string]any) error {
@@ -488,11 +370,6 @@ func (s *Store) insertRows(table string, columns []string, rows []map[string]any
 	}
 	query := fmt.Sprintf("INSERT INTO %s (%s) FORMAT JSONEachRow", table, strings.Join(columns, ", "))
 	return s.execData(query, strings.Join(lines, "\n"))
-}
-
-func (s *Store) execData(query, data string) error {
-	_, err := s.do(context.Background(), query, nil, data)
-	return err
 }
 
 // encodeOrdered emits a JSON object whose key order matches columns exactly, so

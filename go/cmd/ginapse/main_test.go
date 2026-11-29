@@ -13,13 +13,18 @@ import (
 
 func TestNormalizeBackend(t *testing.T) {
 	cases := map[string]string{
-		"":            "local",
+		"":            "chdb",
+		"chdb":        "chdb",
+		"chdb-tei":    "chdb-tei",
 		"local":       "local",
 		"SQLite":      "local",
 		" selfhosted": "selfhosted",
 		"self-hosted": "selfhosted",
 		"Postgres":    "selfhosted",
 		"pg":          "selfhosted",
+		"clickhouse":  "clickhouse",
+		"ch":          "clickhouse",
+		"ch-tei":      "clickhouse-tei",
 		"weird":       "weird",
 	}
 	for raw, want := range cases {
@@ -35,8 +40,8 @@ func TestBackendNameUsesEnv(t *testing.T) {
 		t.Fatalf("backendName() = %q", got)
 	}
 	t.Setenv("GINAPSE_BACKEND", "")
-	if got := backendName(); got != "local" {
-		t.Fatalf("backendName() = %q, want local", got)
+	if got := backendName(); got != "chdb" {
+		t.Fatalf("backendName() = %q, want chdb (default)", got)
 	}
 }
 

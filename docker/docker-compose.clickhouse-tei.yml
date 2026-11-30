@@ -11,7 +11,7 @@
 #   false (default): app calls TEI, sends vectors to CH (outbox pattern)
 #   true:            NOT SUPPORTED — ClickHouse SQL UDFs cannot call HTTP
 #                    (no http() function, no CREATE PROCEDURE; verified on
-#                    24.10 and 25.8). See migrations/other-engines/002_tei_udf.sql.
+#                    24.10 and 25.8). See migrations/other-engines/clickhouse.sql.
 #
 # Start:
 #   docker compose -f docker/docker-compose.clickhouse-tei.yml up -d
@@ -119,7 +119,7 @@ services:
       TEI_DIMS: "768"
 
       # false: app calls TEI, stores vectors in CH (only supported mode —
-      # CH UDFs cannot call HTTP; see migrations/other-engines/002_tei_udf.sql)
+      # CH UDFs cannot call HTTP; see migrations/other-engines/clickhouse.sql)
       TEI_AUTO_EMBED: ${TEI_AUTO_EMBED:-false}
 
       PORT: "7437"

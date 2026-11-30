@@ -21,7 +21,7 @@ import { buildExcerpt } from "../../core/utils";
 //     clickhouse/clickhouse-server:23-alpine
 //
 //   curl -X POST http://localhost:8123 \
-//     --data-binary @migrations/001_init_ch.sql
+//     --data-binary @migrations/other-engines/clickhouse.sql
 // ─────────────────────────────────────────────
 
 type Level = "root" | "wing" | "room" | "drawer";

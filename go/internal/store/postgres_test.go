@@ -93,10 +93,7 @@ func TestPostgresStoreContract(t *testing.T) {
 		_ = db.Close()
 	})
 
-	migrations := []string{
-		"001_init_pg.sql", "002_v0.3_pg.sql",
-		"005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql",
-	}
+	migrations := []string{"postgres.sql"}
 	for _, migration := range migrations {
 		path := filepath.Join("..", "..", "..", "migrations", "other-engines", migration)
 		contents, err := os.ReadFile(path)

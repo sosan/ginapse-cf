@@ -160,8 +160,9 @@ QDRANT_URL=http://localhost:6333 \
   go/bin/ginapse serve --backend selfhosted
 ```
 
-- El compose aplica `001/002/005/006` de `migrations/other-engines/` al crear
-  el volumen; en volúmenes existentes hay que aplicarlas a mano.
+- El compose aplica `postgres.sql` (consolidado e idempotente) de
+  `migrations/other-engines/` al crear el volumen; en volúmenes existentes
+  basta reaplicarlo a mano.
 - `GINAPSE_QDRANT_DIMS` (default: `Dims()` del embedder) debe coincidir con el
   tamaño real de los vectores; si no, el insert falla con un mensaje explícito.
 - `sync` sigue siendo solo-local (`sync_manifest` vive en SQLite).
@@ -179,7 +180,7 @@ TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
 - Un solo ClickHouse sirve `Store` y `Vectors`; los vectores van a
   `vectors_root|wing|room|drawer`.
 - El adaptador crea la base y las tablas de forma idempotente al arrancar
-  (`EnsureSchema`), calcadas sobre `migrations/other-engines/001_init_ch.sql`
+  (`EnsureSchema`), calcadas sobre `migrations/other-engines/clickhouse.sql`
   (CH >= 25.8 LTS en los compose). El compose aplica las migraciones a la db
   correcta vía `docker/initdb-ch.sh`; el adapter no depende de initdb.
 - `observations` es `ReplacingMergeTree(updated_at) ORDER BY (project, id)`:
@@ -190,14 +191,14 @@ TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
 - Sin índice ANN por defecto: los dims varían por embedder (256 hash, 768
   TEI) y `vector_similarity` es GA solo en CH >= 25.8. La búsqueda usa
   `cosineDistance` exacto (`1 - distance` = score), portable entre versiones.
-  Para activar el ANN: índice comentado en `001_init_ch.sql`.
+  Para activar el ANN: índice comentado en `clickhouse.sql`.
 - `weak_observations` es una VIEW con `FINAL` (un MV no vale: solo ve bloques
   nuevos y CH rechaza `FINAL` dentro de MVs).
 - `CLICKHOUSE_VECTOR_DIMS` (default 768) debe coincidir con `TEI_DIMS` y con el
   embedder local si no hay TEI.
 - Embedding siempre app-side (patrón outbox): CH no puede llamar a TEI desde
   SQL (no existe `http()` ni `CREATE PROCEDURE`; verificado en 24.10 y 25.8).
-  Ver `migrations/other-engines/002_tei_udf.sql` (doc).
+  Ver el bloque embedding_queue en `migrations/other-engines/clickhouse.sql`.
 
 ## `serve` HTTP (Fase 3)
 

@@ -92,7 +92,7 @@ services:
       CLICKHOUSE_DB: ginapse
     volumes:
       - clickhouse-eu-data:/var/lib/clickhouse
-      - ./migrations/001_init_ch.sql:/docker-entrypoint-initdb.d/001_init_ch.sql
+      - ../migrations/other-engines/clickhouse.sql:/docker-entrypoint-initdb.d/001_clickhouse.sql
     healthcheck:
       test:
         [

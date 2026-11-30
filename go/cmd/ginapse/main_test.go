@@ -102,10 +102,7 @@ func TestSelfHostedRuntimeEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, migration := range []string{
-		"001_init_pg.sql", "002_v0.3_pg.sql",
-		"005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql",
-	} {
+	for _, migration := range []string{"postgres.sql"} {
 		path := filepath.Join("..", "..", "..", "migrations", "other-engines", migration)
 		contents, err := os.ReadFile(path)
 		if err != nil {

@@ -12,7 +12,7 @@
 //   App writes only text to observations table
 //   ClickHouse MVs call TEI UDF and store vectors automatically
 //   IEmbedder becomes a no-op — CH handles everything
-//   Requires: migrations/002_tei_udf.sql applied
+//   Requires: migrations/other-engines/clickhouse.sql applied (embedding_queue outbox)
 //
 // Usage:
 //   CLICKHOUSE_URL=http://localhost:8123 \
@@ -72,7 +72,7 @@ async function main() {
   if (autoEmbed) {
     // Mode B: CH handles embedding via UDF + materialized views
     // App sends only text; no vector calls from Node
-    console.error("[ginapse/tei] Mode: CH auto-embed (002_tei_udf.sql must be applied)");
+    console.error("[ginapse/tei] Mode: CH auto-embed (migrations/other-engines/clickhouse.sql must be applied)");
     embedder = new NoOpEmbedder(teiDims, teiEmbedder);
   } else {
     // Mode A: App calls TEI, sends vectors to CH

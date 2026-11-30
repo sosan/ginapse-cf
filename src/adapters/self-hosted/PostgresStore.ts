@@ -13,8 +13,8 @@ import { buildExcerpt } from "../../core/utils";
 //   CREATE EXTENSION IF NOT EXISTS pg_trgm;
 //   CREATE EXTENSION IF NOT EXISTS unaccent;
 //
-// Run migrations:
-//   psql $DATABASE_URL -f migrations/001_init_pg.sql
+// Run the consolidated, idempotent schema:
+//   psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
 // ─────────────────────────────────────────────
 
 type PgClient = {
@@ -100,7 +100,7 @@ export class PostgresStore implements IStore {
   }
 
   // ── Full-text search (generated tsvector column) ─
-  // Uses the search_vec column defined in 001_init_pg.sql + 008_v0.11_pg.sql
+  // Uses the search_vec column defined in migrations/other-engines/postgres.sql
   // ('ginapse' config: english stemming + unaccent, weighted A/B/C, no type).
 
   async search(query: string, opts: SearchOpts): Promise<SearchResult[]> {

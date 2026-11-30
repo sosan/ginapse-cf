@@ -1,6 +1,6 @@
 # Non-D1 migrations
 
-This directory holds SQL migrations for engines OTHER than Cloudflare D1 / SQLite.
+This directory holds SQL schemas for engines OTHER than Cloudflare D1 / SQLite.
 
 `wrangler d1 migrations apply` globs every `*.sql` file in the configured
 `migrations_dir` and executes them against D1's SQLite parser. ClickHouse and
@@ -10,29 +10,30 @@ with `code: 7500 SQLITE_ERROR`.
 To keep `pnpm run deploy` / `pnpm run setup:cf` working, these files live here,
 OUTSIDE the directory wrangler reads.
 
-Apply per engine, in this order, each file with multi-statement mode and
-ON_ERROR_STOP (PG: `psql -v ON_ERROR_STOP=1 -1 -f`; CH: `clickhouse-client
---multiquery <`):
+## Files
 
-| Order | File | Engine | What |
-|------|------|--------|------|
-| 1 | `001_init_ch.sql` | ClickHouse | base schema; write rule for updated_at in header |
-| 2 | `002_tei_udf.sql` | ClickHouse | doc-only: embedding app-side/outbox; embedding_queue DDL with ORDER BY (obs_id, level) |
-| 3 | `003_v0.9_ch.sql` | ClickHouse | weak_observations = v0.3 predicate (CREATE OR REPLACE VIEW, atomic, replaces MV on CH>=26) |
-| 4 | `004_v0.10_ch.sql` | ClickHouse | embedding_queue migration via EXCHANGE TABLES (pending work survives); write rule in header. Idempotent |
-| 5 | `006_v0.6_session_keepalive_ch.sql` | ClickHouse | sessions.last_activity |
-| 1 | `001_init_pg.sql` | PostgreSQL | base schema (search_vec still 'english' here) |
-| 2 | `002_v0.3_pg.sql` | PostgreSQL | superseded_by, archivable_observations v0.3 |
-| 3 | `005_v0.5_edge_provenance_pg.sql` | PostgreSQL | relations provenance/confidence/extractor + backfill UPDATE (NOT re-runnable by hand — overwrites manual edits) |
-| 4 | `006_v0.6_session_keepalive_pg.sql` | PostgreSQL | sessions.last_activity |
-| 5 | `007_v0.10_pg.sql` | PostgreSQL | CHECKs a v0.10 (rationale/rationale_for/provenance), GIN jsonb_ops en beliefs, idx sessions, schema_migrations. Idempotent |
-| 6 | `008_v0.11_pg.sql` | PostgreSQL | FTS config 'ginapse' (unaccent + english_stem, weights A/B/C, no type); rebuilds search_vec ONLY if needed (filenode-stable on re-run). Idempotent |
-| 7 | `009_v0.12_pg.sql` | PostgreSQL | idx_search_log_created (retention purge commented, run from cron). Idempotent |
+| File | Engine | What |
+|------|--------|------|
+| `clickhouse.sql` | ClickHouse | Full schema, consolidated and IDEMPOTENT: safe on a fresh install AND on top of an existing deployment (CREATE IF NOT EXISTS / OR REPLACE / EXCHANGE). Includes the write rule for `updated_at` in the header, the `weak_observations` view, `sessions.last_activity`, and the `embedding_queue` outbox with its EXCHANGE migration (ORDER BY (obs_id, level), pending work survives). Embedding is app-side — CH SQL UDFs cannot call HTTP. |
+| `postgres.sql` | PostgreSQL | Full schema, consolidated and IDEMPOTENT: `ginapse` FTS config (unaccent + english_stem, weights A/B/C, no `type` token), `superseded_by`, archivable v0.3 view, relations provenance/confidence/extractor (NO backfill UPDATE — it would overwrite manual edits and corrupt app-written `extractor NULL` rows), v0.10 CHECKs, GIN jsonb_ops on beliefs, session/search_log indexes, conditional `search_vec` rebuild (filenode-stable on re-run), `schema_migrations`. |
+
+Apply per engine, single file, multi-statement mode with ON_ERROR_STOP:
+
+```bash
+# PostgreSQL
+psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
+
+# ClickHouse (clickhouse-client only; the HTTP interface accepts ONE
+# statement per request)
+clickhouse-client --multiquery < migrations/other-engines/clickhouse.sql
+clickhouse-client --database ginapse --multiquery < migrations/other-engines/clickhouse.sql
+```
+
+Re-running either file is safe and converges to the same schema.
 
 Notes:
-- schema_migrations only records 007+; a runner adopting it must seed the
-  earlier files as already applied, or it will re-run 005 (which overwrites
-  manual relation edits).
+- `schema_migrations` records `postgres.sql` as one row; a runner adopting it
+  for an old numbered install must seed the old names as already applied.
 - GIN on beliefs uses jsonb_ops (supports both `?` and `@>`); jsonb_path_ops
   is ~2.4x smaller but only supports `@>`.
 

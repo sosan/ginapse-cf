@@ -12,8 +12,11 @@
 --
 -- Run (multi-statement — clickhouse-client only; the HTTP interface accepts
 -- ONE statement per request):
---   clickhouse-client --multiquery < migrations/other-engines/001_init_ch.sql
---   clickhouse-client --database ginapse --multiquery < .../001_init_ch.sql
+--   clickhouse-client --multiquery < migrations/other-engines/clickhouse.sql
+--   clickhouse-client --database ginapse --multiquery < .../clickhouse.sql
+--
+-- Single consolidated, IDEMPOTENT schema: safe on fresh installs AND on top
+-- of an existing deployment (CREATE IF NOT EXISTS / OR REPLACE / EXCHANGE).
 --
 -- Notes:
 --   - ReplacingMergeTree dedups on the FULL ORDER BY key. observations is
@@ -26,7 +29,7 @@
 --     and sync set it explicitly. A stale access write that bumps updated_at
 --     wins the merge and silently overwrites a newer concurrent edit (lost
 --     update, verified on chDB 26.11). Do NOT add DEFAULT now() to updated_at.
---     See 004_v0.10_ch.sql. The Go adapter implements this (updateState).
+--     The Go adapter implements this (updateState).
 -- ─────────────────────────────────────────────────────────────────
 
 -- ── Observations ──────────────────────────────────────────────────
@@ -312,8 +315,59 @@ ORDER BY (project, session_id, flushed_at);
 -- Same predicate as archivable_observations in PG/SQLite (v0.3): a pinned or
 -- high-saliency observation must never be a decay candidate even if its
 -- strength is low.
-CREATE VIEW IF NOT EXISTS weak_observations AS
+-- CREATE OR REPLACE: atomic, and on CH >= 26 also replaces an old
+-- MATERIALIZED VIEW of the same name.
+CREATE OR REPLACE VIEW weak_observations AS
 SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 FROM observations FINAL
 WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
   AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;
+
+-- ── Embedding queue (outbox for TEI) ──────────────────────────────
+-- Embedding is app-side: the app inserts the observation (and optionally a
+-- queue row), calls TEI /embed itself, and writes the vectors into
+-- vectors_root|wing|room|drawer. CH SQL UDFs cannot call HTTP, so there is
+-- no in-engine TEI call; if TEI is down, observation inserts still succeed
+-- and the queue retries.
+--
+-- ORDER BY (obs_id, level) — NOT (status, ...): with status in the key the
+-- pending and done rows of the same (obs_id, level) never merge (verified on
+-- chDB 26.11). Reads must use FINAL. The EXCHANGE below migrates an existing
+-- old-key table keeping the latest state per (obs_id, level) (pending work
+-- survives). Fresh install: no-op swap of empty tables. Re-run: full copy
+-- into v2 and swap back — data preserved, key stays (obs_id, level).
+
+CREATE TABLE IF NOT EXISTS embedding_queue
+(
+    obs_id       String,
+    content_hash String,
+    level        LowCardinality(String),
+    status       LowCardinality(String) DEFAULT 'pending',
+    attempts     UInt32   DEFAULT 0,
+    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (status, obs_id, level);
+
+CREATE TABLE IF NOT EXISTS embedding_queue_v2
+(
+    obs_id       String,
+    content_hash String,
+    level        LowCardinality(String),
+    status       LowCardinality(String) DEFAULT 'pending',
+    attempts     UInt32   DEFAULT 0,
+    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (obs_id, level);
+
+INSERT INTO embedding_queue_v2
+SELECT obs_id, any(content_hash), level, argMax(status, updated_at),
+       argMax(attempts, updated_at), any(queued_at), argMax(updated_at, updated_at)
+FROM embedding_queue
+GROUP BY obs_id, level;
+
+EXCHANGE TABLES embedding_queue AND embedding_queue_v2;
+DROP TABLE embedding_queue_v2;

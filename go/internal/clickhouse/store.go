@@ -6,7 +6,7 @@
 // API with bound parameters ({name:Type} + param_* query args) instead of the
 // string interpolation the TS adapter uses.
 //
-// Schema: migrations/other-engines/001_init_ch.sql (+006 keepalive). Open()
+// Schema: migrations/other-engines/clickhouse.sql. Open()
 // runs EnsureSchema to add the columns/tables the core needs but the base CH
 // schema predates (superseded_by, cognitive columns, beliefs, last_activity).
 package clickhouse
@@ -76,7 +76,7 @@ func (s *Store) Close() error {
 }
 
 // EnsureSchema provisions everything the adapter needs, idempotently:
-// the base tables from migrations/other-engines/001_init_ch.sql, the
+// the base tables from migrations/other-engines/clickhouse.sql, the
 // compatibility columns the core patches rely on, and the beliefs table.
 //
 // It exists because the shipped CH migration has two problems on modern
@@ -232,7 +232,7 @@ func (s *Store) EnsureSchema() error {
 		// No ANN index by default: dims vary by embedder (256 hash, 768 TEI)
 		// and vector_similarity needs CH >= 25.8. Exact cosineDistance scans
 		// are correct and version-portable; enable the ANN index out of band
-		// (see migrations/other-engines/001_init_ch.sql) on deployments that
+		// (see migrations/other-engines/clickhouse.sql) on deployments that
 		// want it.
 		statements = append(statements,
 			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s

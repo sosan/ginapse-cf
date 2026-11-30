@@ -189,30 +189,32 @@ npm run clickhouse-tei
 
 ### TEI auto-embed mode
 
-In auto-embed mode, ClickHouse calls TEI internally via UDF.
-The app writes only text — vectors are generated and stored automatically.
+In auto-embed mode, the app calls TEI itself and writes the vectors into
+`vectors_*`; `embedding_queue` is the retry outbox when TEI is down.
+(CH SQL UDFs cannot call HTTP, so there is no in-engine TEI call.)
 
 ```bash
-# 1. Apply TEI UDF migration (after 001_init_ch.sql)
+# 1. Apply the consolidated CH schema (idempotent; includes the
+#    embedding_queue outbox — CH SQL UDFs cannot call HTTP, so embedding
+#    is app-side and the queue retries when TEI is down)
 docker exec ginapse-clickhouse clickhouse-client \
   -u ginapse --password changeme \
-  --multiquery < migrations/002_tei_udf.sql
+  --multiquery < migrations/other-engines/clickhouse.sql
 
-# 2. Verify UDF works
+# 2. Verify the outbox table exists
 docker exec ginapse-clickhouse clickhouse-client \
   -u ginapse --password changeme \
-  --query "SELECT length(embed_text('test')) AS dims"
-# → 768
+  --query "SELECT name, engine FROM system.tables WHERE name='embedding_queue'"
+# → embedding_queue  ReplacingMergeTree
 
 # 3. Start with auto-embed enabled
 TEI_AUTO_EMBED=true npm run clickhouse-tei
 ```
 
 In this mode:
-- `mem_save` writes only text to ClickHouse
-- CH materialized views call `embed_text()` UDF on INSERT
-- Vectors land in `vectors_*` tables automatically
-- `mem_search` still calls TEI directly for the query vector
+- `mem_save` writes text to ClickHouse plus a queue row when TEI is down
+- The app calls TEI `/embed` and writes vectors into `vectors_*` itself
+- `mem_search` calls TEI directly for the query vector
 
 ### Verify TEI metrics
 
@@ -257,7 +259,7 @@ docker compose -f docker/docker-compose.single-dc-tei.yml \
 docker compose -f docker/docker-compose.single-dc-tei.yml \
   exec clickhouse clickhouse-client \
   -u ginapse --password changeme \
-  --multiquery < migrations/002_tei_udf.sql
+  --multiquery < migrations/other-engines/clickhouse.sql
 
 # Then set TEI_AUTO_EMBED=true in .env and restart
 ```

@@ -340,10 +340,11 @@ docker/
 └── docker-compose.multi-region.yml     # ScyllaDB cluster + CH/TEI per region
 migrations/
 ├── 001_init.sql              # SQLite + D1
-├── 001_init_pg.sql           # PostgreSQL
-├── 001_init_ch.sql           # ClickHouse
 ├── 001_init_scylla.cql       # ScyllaDB
-└── 002_tei_udf.sql           # ClickHouse + TEI: doc (CH no puede llamar HTTP desde SQL; embedding app-side)
+├── 003_v0.2.sql …            # SQLite/D1 upgrades
+└── other-engines/
+    ├── clickhouse.sql        # ClickHouse (consolidated, idempotent; embedding app-side + queue outbox)
+    └── postgres.sql          # PostgreSQL (consolidated, idempotent)
 tests/
 ├── helpers.ts
 ├── core.test.ts

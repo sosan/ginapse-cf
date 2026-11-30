@@ -269,7 +269,7 @@ func TestLiveProjectionFinalInteraction(t *testing.T) {
 	}
 }
 
-// Write rule (004_v0.10_ch.sql): UpdateDecay is a state write — it must keep
+// Write rule (clickhouse.sql header): UpdateDecay is a state write — it must keep
 // the read updated_at so a stale access write cannot overwrite a newer edit
 // (lost update verified on chDB 26.11 when updated_at was bumped).
 func TestLiveUpdateDecayPreservesVersion(t *testing.T) {
@@ -298,7 +298,7 @@ func TestLiveUpdateDecayPreservesVersion(t *testing.T) {
 	}
 }
 
-// 004_v0.10_ch.sql: embedding_queue migrates by EXCHANGE TABLES keeping the
+// clickhouse.sql: embedding_queue migrates by EXCHANGE TABLES keeping the
 // latest state per (obs_id, level) — pending work must survive (a DROP+CREATE
 // lost 500 pending rows, verified on chDB 26.11).
 func TestLiveEmbeddingQueueMigrationPreservesPending(t *testing.T) {

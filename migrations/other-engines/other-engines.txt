@@ -1,4 +1,47 @@
--- ── file: 001_init_ch.sql ─────────────────────────────────────────────
+-- ── file: README.md ───────────────────────────────────────────────────
+# Non-D1 migrations
+
+This directory holds SQL schemas for engines OTHER than Cloudflare D1 / SQLite.
+
+`wrangler d1 migrations apply` globs every `*.sql` file in the configured
+`migrations_dir` and executes them against D1's SQLite parser. ClickHouse and
+PostgreSQL dialect files (e.g. `String` column types, UDFs) are rejected by D1
+with `code: 7500 SQLITE_ERROR`.
+
+To keep `pnpm run deploy` / `pnpm run setup:cf` working, these files live here,
+OUTSIDE the directory wrangler reads.
+
+## Files
+
+| File | Engine | What |
+|------|--------|------|
+| `clickhouse.sql` | ClickHouse | Full schema, consolidated and IDEMPOTENT: safe on a fresh install AND on top of an existing deployment (CREATE IF NOT EXISTS / OR REPLACE / EXCHANGE). Includes the write rule for `updated_at` in the header, the `weak_observations` view, `sessions.last_activity`, and the `embedding_queue` outbox with its EXCHANGE migration (ORDER BY (obs_id, level), pending work survives). Embedding is app-side — CH SQL UDFs cannot call HTTP. |
+| `postgres.sql` | PostgreSQL | Full schema, consolidated and IDEMPOTENT: `ginapse` FTS config (unaccent + english_stem, weights A/B/C, no `type` token), `superseded_by`, archivable v0.3 view, relations provenance/confidence/extractor (NO backfill UPDATE — it would overwrite manual edits and corrupt app-written `extractor NULL` rows), v0.10 CHECKs, GIN jsonb_ops on beliefs, session/search_log indexes, conditional `search_vec` rebuild (filenode-stable on re-run), `schema_migrations`. |
+
+Apply per engine, single file, multi-statement mode with ON_ERROR_STOP:
+
+```bash
+# PostgreSQL
+psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
+
+# ClickHouse (clickhouse-client only; the HTTP interface accepts ONE
+# statement per request)
+clickhouse-client --multiquery < migrations/other-engines/clickhouse.sql
+clickhouse-client --database ginapse --multiquery < migrations/other-engines/clickhouse.sql
+```
+
+Re-running either file is safe and converges to the same schema.
+
+Notes:
+- `schema_migrations` records `postgres.sql` as one row; a runner adopting it
+  for an old numbered install must seed the old names as already applied.
+- GIN on beliefs uses jsonb_ops (supports both `?` and `@>`); jsonb_path_ops
+  is ~2.4x smaller but only supports `@>`.
+
+Do NOT move these back into `migrations/` unless `wrangler.jsonc` `migrations_dir`
+is changed to a SQLite-only subdirectory.
+
+-- ── file: clickhouse.sql ──────────────────────────────────────────────
 -- ─────────────────────────────────────────────────────────────────
 -- Ginapse schema — ClickHouse (self-hosted / VPS)
 -- Unifies IStore + IVectorStore in a single system
@@ -13,8 +56,11 @@
 --
 -- Run (multi-statement — clickhouse-client only; the HTTP interface accepts
 -- ONE statement per request):
---   clickhouse-client --multiquery < migrations/other-engines/001_init_ch.sql
---   clickhouse-client --database ginapse --multiquery < .../001_init_ch.sql
+--   clickhouse-client --multiquery < migrations/other-engines/clickhouse.sql
+--   clickhouse-client --database ginapse --multiquery < .../clickhouse.sql
+--
+-- Single consolidated, IDEMPOTENT schema: safe on fresh installs AND on top
+-- of an existing deployment (CREATE IF NOT EXISTS / OR REPLACE / EXCHANGE).
 --
 -- Notes:
 --   - ReplacingMergeTree dedups on the FULL ORDER BY key. observations is
@@ -27,7 +73,7 @@
 --     and sync set it explicitly. A stale access write that bumps updated_at
 --     wins the merge and silently overwrites a newer concurrent edit (lost
 --     update, verified on chDB 26.11). Do NOT add DEFAULT now() to updated_at.
---     See 004_v0.10_ch.sql. The Go adapter implements this (updateState).
+--     The Go adapter implements this (updateState).
 -- ─────────────────────────────────────────────────────────────────
 
 -- ── Observations ──────────────────────────────────────────────────
@@ -313,21 +359,92 @@ ORDER BY (project, session_id, flushed_at);
 -- Same predicate as archivable_observations in PG/SQLite (v0.3): a pinned or
 -- high-saliency observation must never be a decay candidate even if its
 -- strength is low.
-CREATE VIEW IF NOT EXISTS weak_observations AS
+-- CREATE OR REPLACE: atomic, and on CH >= 26 also replaces an old
+-- MATERIALIZED VIEW of the same name.
+CREATE OR REPLACE VIEW weak_observations AS
 SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 FROM observations FINAL
 WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
   AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;
 
--- ── file: 001_init_pg.sql ─────────────────────────────────────────────
+-- ── Embedding queue (outbox for TEI) ──────────────────────────────
+-- Embedding is app-side: the app inserts the observation (and optionally a
+-- queue row), calls TEI /embed itself, and writes the vectors into
+-- vectors_root|wing|room|drawer. CH SQL UDFs cannot call HTTP, so there is
+-- no in-engine TEI call; if TEI is down, observation inserts still succeed
+-- and the queue retries.
+--
+-- ORDER BY (obs_id, level) — NOT (status, ...): with status in the key the
+-- pending and done rows of the same (obs_id, level) never merge (verified on
+-- chDB 26.11). Reads must use FINAL. The EXCHANGE below migrates an existing
+-- old-key table keeping the latest state per (obs_id, level) (pending work
+-- survives). Fresh install: no-op swap of empty tables. Re-run: full copy
+-- into v2 and swap back — data preserved, key stays (obs_id, level).
+
+CREATE TABLE IF NOT EXISTS embedding_queue
+(
+    obs_id       String,
+    content_hash String,
+    level        LowCardinality(String),
+    status       LowCardinality(String) DEFAULT 'pending',
+    attempts     UInt32   DEFAULT 0,
+    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (status, obs_id, level);
+
+CREATE TABLE IF NOT EXISTS embedding_queue_v2
+(
+    obs_id       String,
+    content_hash String,
+    level        LowCardinality(String),
+    status       LowCardinality(String) DEFAULT 'pending',
+    attempts     UInt32   DEFAULT 0,
+    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+)
+ENGINE = ReplacingMergeTree(updated_at)
+ORDER BY (obs_id, level);
+
+INSERT INTO embedding_queue_v2
+SELECT obs_id, any(content_hash), level, argMax(status, updated_at),
+       argMax(attempts, updated_at), any(queued_at), argMax(updated_at, updated_at)
+FROM embedding_queue
+GROUP BY obs_id, level;
+
+EXCHANGE TABLES embedding_queue AND embedding_queue_v2;
+DROP TABLE embedding_queue_v2;
+
+-- ── file: postgres.sql ────────────────────────────────────────────────
 -- ────────────────────────────────────────────────────────────────
 -- Ginapse schema — PostgreSQL (self-hosted)
 -- Requires: pg_trgm, unaccent extensions
--- Run: psql $DATABASE_URL -f migrations/001_init_pg.sql
+-- Run: psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
+--
+-- Single consolidated, IDEMPOTENT schema: safe on fresh installs AND on top
+-- of an existing deployment (IF NOT EXISTS / OR REPLACE / conditional
+-- rebuilds). It supersedes the old numbered files 001/002/005/006/007/008/009.
+--
+-- NOTE for pre-v0.5 installs: the one-time provenance backfill of old 005 is
+-- deliberately NOT here — its UPDATE overwrites manual edits when re-run, and
+-- its `WHERE extractor IS NULL` guard corrupts app-written rows (the app
+-- legitimately writes extractor NULL). schema_migrations is the guard.
 -- ────────────────────────────────────────────────────────────────
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
+
+-- FTS config: english stemming + unaccent (accents stop mattering).
+-- The dictionary is english_stem, NOT "english".
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'ginapse') THEN
+    CREATE TEXT SEARCH CONFIGURATION ginapse (COPY = english);
+  END IF;
+  ALTER TEXT SEARCH CONFIGURATION ginapse
+    ALTER MAPPING FOR hword, hword_part, word WITH unaccent, english_stem;
+END $$;
 
 -- ── Observations ──────────────────────────────────────────────────
 
@@ -365,20 +482,21 @@ CREATE TABLE IF NOT EXISTS observations (
   deleted_at      BIGINT,
 
   created_at      BIGINT NOT NULL,
-  updated_at      BIGINT NOT NULL
+  updated_at      BIGINT NOT NULL,
+
+  superseded_by   TEXT
 );
 
--- Full-text search index (tsvector column for performance)
+-- Full-text search: weights title/topic_key A, content B, verbatim C.
+-- `type` is deliberately NOT in the vector (searching "decision" must not
+-- match every decision row).
 ALTER TABLE observations
   ADD COLUMN IF NOT EXISTS search_vec tsvector
   GENERATED ALWAYS AS (
-    to_tsvector('english',
-      coalesce(title, '') || ' ' ||
-      coalesce(content, '') || ' ' ||
-      coalesce(verbatim, '') || ' ' ||
-      coalesce(topic_key, '') || ' ' ||
-      coalesce(type, '')
-    )
+    setweight(to_tsvector('ginapse', coalesce(title, '')),     'A') ||
+    setweight(to_tsvector('ginapse', coalesce(topic_key, '')), 'A') ||
+    setweight(to_tsvector('ginapse', coalesce(content, '')),   'B') ||
+    setweight(to_tsvector('ginapse', coalesce(verbatim, '')),  'C')
   ) STORED;
 
 CREATE INDEX IF NOT EXISTS idx_obs_fts     ON observations USING GIN(search_vec);
@@ -397,7 +515,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   next_steps   TEXT,
   files        TEXT,
   started_at   BIGINT NOT NULL,
-  ended_at     BIGINT
+  ended_at     BIGINT,
+  last_activity BIGINT,
+  beliefs_formed TEXT NOT NULL DEFAULT '[]',
+  episode_id   TEXT
 );
 
 -- ── Relations ─────────────────────────────────────────────────────
@@ -536,318 +657,43 @@ CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_id, strength
 -- Preference patterns
 CREATE INDEX IF NOT EXISTS idx_search_log_project ON search_log(project, created_at);
 
--- archivable_observations view (v0.2)
--- An observation is archivable when: low strength AND low saliency AND not pinned AND not archived
-DROP VIEW IF EXISTS archivable_observations;
-CREATE VIEW archivable_observations AS
-  SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
-  FROM observations
-  WHERE deleted_at IS NULL AND archived_at IS NULL AND pinned = false
-    AND strength < 0.5 AND saliency < 0.3;
-
--- ── file: 002_tei_udf.sql ─────────────────────────────────────────────
--- ─────────────────────────────────────────────────────────────────
--- Ginapse — ClickHouse + TEI embedding
---
--- ⚠ THIS FILE IS DOCUMENTATION, NOT EXECUTABLE DDL.
---
--- The original version of this file created SQL UDFs that called TEI via
--- an http() function and a CREATE PROCEDURE. Neither exists in ClickHouse
--- (verified on 24.10.2.80 and 25.8.33.6):
---   - there is no http() scalar function (only the url() TABLE function,
---     which cannot be used inside a lambda UDF);
---   - SQL UDFs are lambdas, they cannot run WITH ... SELECT over network;
---   - CREATE PROCEDURE / CALL do not exist.
--- Hand-built JSON escaping (only \ and ") also produced invalid JSON for
--- any text containing newlines or tabs.
---
--- Embedding is therefore done APP-SIDE (outbox pattern), in both the TS
--- entrypoints (clickhouse.ts / clickhouse-tei.ts, TEI_AUTO_EMBED=false)
--- and the Go binary (GINAPSE_BACKEND=clickhouse[-tei] with TEI_URL):
---
---   1. app inserts the observation (and optionally a row in the
---      embedding_queue table below);
---   2. app calls TEI /embed (batch, truncate: true — models have a token
---      limit and long observations would fail otherwise) and writes the
---      vectors into vectors_root|wing|room|drawer with
---      INSERT ... FORMAT JSONEachRow;
---   3. if TEI is down, observation inserts still succeed; the queue
---      retries.
---
--- The only in-CH option for calling TEI is an executable UDF
--- (executable_pool) wrapping a script — still synchronous and coupled,
--- not recommended.
---
--- If you run your own embedding worker instead of the app, use this queue:
--- ─────────────────────────────────────────────────────────────────
-
--- CREATE TABLE IF NOT EXISTS embedding_queue
--- (
---     obs_id       String,
---     content_hash String,
---     level        LowCardinality(String),   -- root|wing|room|drawer
---     status       LowCardinality(String) DEFAULT 'pending',  -- pending|done|failed
---     attempts     UInt32   DEFAULT 0,
---     queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
---     updated_at   Int64    DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1))
--- )
--- ENGINE = ReplacingMergeTree(updated_at)
--- ORDER BY (obs_id, level);
---
--- ORDER BY must NOT include `status`: with (status, obs_id, level) the
--- 'pending' and 'done' rows of the same (obs_id, level) are different keys and
--- both stay visible even after OPTIMIZE FINAL (verified on chDB 26.11).
--- With (obs_id, level) only the newest survives — but then every read must
--- use FINAL, because without it the pre-merge 'pending' row is still counted.
-
--- ── file: 002_v0.3_pg.sql ─────────────────────────────────────────────
--- Migration 002 — v0.3 Episodic Memory (PostgreSQL)
--- Run after 001_init_pg.sql
-
--- Add superseded_by column to observations
-ALTER TABLE observations ADD COLUMN IF NOT EXISTS superseded_by TEXT;
-
--- Sessions gain episodic fields
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed TEXT NOT NULL DEFAULT '[]';
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id TEXT;
-
--- Beliefs table (v0.3)
-CREATE TABLE IF NOT EXISTS beliefs (
-  id               TEXT PRIMARY KEY,
-  project          TEXT NOT NULL,
-  statement        TEXT NOT NULL,
-  confidence       REAL NOT NULL DEFAULT 0.5,
-  evidence_ids     JSONB NOT NULL DEFAULT '[]',
-  contradicted_by  JSONB NOT NULL DEFAULT '[]',
-  pinned          BOOLEAN NOT NULL DEFAULT false,
-  created_at       BIGINT NOT NULL,
-  updated_at       BIGINT NOT NULL,
-  deleted_at       BIGINT
-);
-CREATE INDEX IF NOT EXISTS idx_beliefs_project ON beliefs(project, confidence DESC) WHERE deleted_at IS NULL;
-
--- Re-create archivable_observations view with superseded_by column
-DROP VIEW IF EXISTS archivable_observations;
-CREATE VIEW archivable_observations AS
-  SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
-  FROM observations
-  WHERE deleted_at IS NULL AND archived_at IS NULL
-    AND pinned = false AND superseded_by IS NULL
-    AND strength < 0.5 AND saliency < 0.3;
-
--- ── file: 003_v0.9_ch.sql ─────────────────────────────────────────────
--- 003_v0.9_ch.sql — ClickHouse: align weak_observations with the PG/SQLite
--- archivable_observations view (v0.3 predicate).
---
--- A pinned or high-saliency observation must never be a decay candidate even
--- when its strength is low. Previously the CH view filtered only on
--- strength < 0.5, so pinned=1 / saliency>=0.3 rows leaked into GetWeak.
---
--- Run with: clickhouse-client --database ginapse --multiquery < 003_v0.9_ch.sql
---
--- CREATE OR REPLACE VIEW is atomic and, on CH >= 26, also replaces an old
--- MATERIALIZED VIEW of the same name (verified on chDB 26.11; on older
--- versions DROP VIEW of a MV may error — then run
---   DROP MATERIALIZED VIEW IF EXISTS weak_observations;
--- first).
-
-CREATE OR REPLACE VIEW weak_observations AS
-SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
-FROM observations FINAL
-WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
-  AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3;
-
--- ── file: 004_v0.10_ch.sql ────────────────────────────────────────────
--- 004_v0.10_ch.sql — ClickHouse: fix embedding_queue key + write rule for the
--- ReplacingMergeTree version column.
---
--- Run with: clickhouse-client --database ginapse --multiquery < 004_v0.10_ch.sql
--- Idempotent: safe to re-run (verified on chDB 26.11: old queue with 500
--- pending + 1 done -> 499 + 1; no queue; already migrated; each run twice).
---
--- WRITE RULE for updated_at (the version column of every ReplacingMergeTree
--- here): only a CONTENT change bumps updated_at. State writes (access_count /
--- last_accessed / strength / archived_at) must reinsert the row keeping the
--- updated_at they read; imports and sync set it explicitly. A stale access
--- write that bumps updated_at wins the merge and silently overwrites a newer
--- concurrent edit (lost update, verified on chDB 26.11). The Go adapter
--- implements this via updateState (UpdateDecay/Archive preserve updated_at).
--- Do NOT add DEFAULT toUnixTimestamp64Milli(now64(3)) to updated_at: an
--- omitted updated_at would then win over every explicit version.
---
--- embedding_queue: ORDER BY (status, obs_id, level) never merges the pending
--- and done rows of the same (obs_id, level) — both stay visible even after
--- OPTIMIZE FINAL. Fixed key is (obs_id, level); reads must use FINAL.
--- The old table is NOT dropped: the latest state per (obs_id, level) is
--- copied into a new table and swapped in with EXCHANGE TABLES, so pending
--- work survives the migration.
-
--- Ensure the old table exists (no-op when present, empty when the install
--- never created it) so the INSERT/EXCHANGE below always has a source.
-CREATE TABLE IF NOT EXISTS embedding_queue
-(
-    obs_id       String,
-    content_hash String,
-    level        LowCardinality(String),
-    status       LowCardinality(String) DEFAULT 'pending',
-    attempts     UInt32   DEFAULT 0,
-    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
-    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
-)
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (status, obs_id, level);
-
-CREATE TABLE IF NOT EXISTS embedding_queue_v2
-(
-    obs_id       String,
-    content_hash String,
-    level        LowCardinality(String),
-    status       LowCardinality(String) DEFAULT 'pending',
-    attempts     UInt32   DEFAULT 0,
-    queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
-    updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
-)
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY (obs_id, level);
-
--- Latest version per (obs_id, level) from the old queue: pending work survives.
-INSERT INTO embedding_queue_v2
-SELECT obs_id, any(content_hash), level, argMax(status, updated_at),
-       argMax(attempts, updated_at), any(queued_at), argMax(updated_at, updated_at)
-FROM embedding_queue
-GROUP BY obs_id, level;
-
-EXCHANGE TABLES embedding_queue AND embedding_queue_v2;
-DROP TABLE embedding_queue_v2;
-
--- ── file: 005_v0.5_edge_provenance_pg.sql ─────────────────────────────
--- v0.5 — Edge provenance + rationale observations
--- Postgres migration
-
-ALTER TABLE relations ADD COLUMN IF NOT EXISTS provenance TEXT NOT NULL DEFAULT 'EXTRACTED';
-ALTER TABLE relations ADD COLUMN IF NOT EXISTS confidence REAL NOT NULL DEFAULT 1.0;
-ALTER TABLE relations ADD COLUMN IF NOT EXISTS extractor TEXT;
-
-UPDATE relations
-SET provenance = CASE
-  WHEN evidence LIKE 'auto:%' AND strength > 0.90 THEN 'EXTRACTED'
-  WHEN evidence LIKE 'auto:%' THEN 'INFERRED'
-  WHEN evidence LIKE 'compared:%' THEN 'INFERRED'
-  ELSE 'USER'
-END,
-confidence = CASE
-  WHEN evidence LIKE 'auto:%' AND strength > 0.90 THEN LEAST(strength, 0.95)
-  WHEN evidence LIKE 'auto:%' THEN LEAST(GREATEST(strength, 0.70), 0.89)
-  WHEN evidence LIKE 'compared:%' THEN LEAST(GREATEST(strength, 0.70), 0.89)
-  ELSE 1.0
-END,
-extractor = CASE
-  WHEN evidence LIKE 'auto:%' THEN 'auto-similarity'
-  WHEN evidence LIKE 'compared:%' THEN 'compare'
-  ELSE 'manual'
-END;
-
--- Existing CHECK constraints for relation/observation type are not rewritten here.
--- Fresh schemas include rationale_for and rationale; existing installs rely on application/type-level validation.
-
--- ── file: 006_v0.6_session_keepalive_ch.sql ───────────────────────────
--- v0.6 — Session keep-alive
--- ClickHouse migration
-
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64;
-
--- ── file: 006_v0.6_session_keepalive_pg.sql ───────────────────────────
--- v0.6 — Session keep-alive
--- PostgreSQL migration
-
-ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity BIGINT;
-
--- ── file: 007_v0.10_pg.sql ────────────────────────────────────────────
--- Migration 007 — v0.10 schema drift repair + missing indexes (PostgreSQL)
--- Run after 001..006, always with: psql -v ON_ERROR_STOP=1 -1 -f 007_v0.10_pg.sql
--- Idempotent: safe to re-run.
---
--- Findings verified against PostgreSQL 16.15 (external schema review):
---  1. Installs from before v0.5 keep the OLD CHECK constraints: the DB rejects
---     type='rationale' and relation type='rationale_for' even though the app
---     allows them ("the old CHECK is not rewritten" was only a comment in 005).
---  2. relations.provenance got no CHECK when 005 added the column on old
---     installs (001 has it inline, 005 does not).
---  3. beliefs.evidence_ids / contradicted_by had no GIN index: "which beliefs
---     cite this observation" was a seq scan (confirmed used after this fix).
---  4. sessions had no index besides the PK; per-project timelines seq-scanned.
---
--- NOTE (not fixed here, by design): re-running 005_v0.5_edge_provenance_pg.sql
--- overwrites later manual edits of relations (provenance/confidence/extractor).
--- 005 is already published, so the one-line fix (add `WHERE extractor IS NULL`
--- to its UPDATE) is left to the app's migration runner / schema_migrations below.
-
+-- ── v0.10+: schema_migrations, CHECK repair, extra indexes ─────────
+-- CHECKs are replaced (not just added) so pre-v0.5 installs accept
+-- 'rationale' / 'rationale_for'. Idempotent.
 CREATE TABLE IF NOT EXISTS schema_migrations (
   name       TEXT PRIMARY KEY,
   applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 1+2. CHECK constraints (drop-then-add is idempotent and validates existing rows)
 ALTER TABLE observations DROP CONSTRAINT IF EXISTS observations_type_check;
 ALTER TABLE observations ADD CONSTRAINT observations_type_check CHECK (type IN (
   'bugfix','architecture','decision','pattern','config','discovery','learning','rationale'
 ));
-
 ALTER TABLE relations DROP CONSTRAINT IF EXISTS relations_type_check;
 ALTER TABLE relations ADD CONSTRAINT relations_type_check CHECK (type IN (
   'supersedes','contradicts','extends','related','caused_by','rationale_for'
 ));
-
 ALTER TABLE relations DROP CONSTRAINT IF EXISTS relations_provenance_check;
 ALTER TABLE relations ADD CONSTRAINT relations_provenance_check
   CHECK (provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS'));
 
--- 3. GIN on the JSONB arrays of beliefs
+-- GIN on beliefs JSONB arrays (jsonb_ops supports both ? and @>;
+-- jsonb_path_ops is ~2.4x smaller but only @>).
 CREATE INDEX IF NOT EXISTS idx_beliefs_evidence     ON beliefs USING GIN (evidence_ids);
 CREATE INDEX IF NOT EXISTS idx_beliefs_contradicted ON beliefs USING GIN (contradicted_by);
 
--- 4. Sessions timeline per project
+-- Sessions timeline + search_log retention index (purge by date was a seq
+-- scan with only (project, created_at)).
 CREATE INDEX IF NOT EXISTS idx_sessions_project_time ON sessions (project, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_search_log_created ON search_log (created_at);
+-- Retention purge (3 months, same window as ClickHouse), run from cron:
+-- DELETE FROM search_log WHERE created_at < (extract(epoch from now()) * 1000)::bigint - 3 * 31 * 86400 * 1000;
 
-INSERT INTO schema_migrations (name) VALUES ('007_v0.10_pg.sql')
-ON CONFLICT (name) DO NOTHING;
-
--- ── file: 008_v0.11_pg.sql ────────────────────────────────────────────
--- Migration 008 — v0.11 FTS (PostgreSQL)
--- Run after 007, always with: psql -v ON_ERROR_STOP=1 -1 -f 008_v0.11_pg.sql
--- Idempotent: the observations table is rebuilt ONLY if search_vec does not
--- already use the 'ginapse' config (verified on PG 16.15: 1st run changes the
--- filenode, 2nd run does not).
---
--- search_vec was pinned to 'english' and mixed `type` into the vector:
--- Spanish queries ("configuraciones" against "configuración") matched nothing,
--- and searching "decision" matched every decision row via the type token.
--- The new 'ginapse' config copies 'english' (keeps English stemming) and
--- prepends unaccent (accents stop mattering), and search_vec is rebuilt with
--- weights: title/topic_key A, content B, verbatim C — no type.
--- NOTE: the first run rewrites the observations table once (exclusive lock).
--- The app must query with websearch_to_tsquery('ginapse', ...) — both the Go
--- and TS adapters were updated accordingly.
---
--- The dictionary is english_stem, NOT "english" (ALTER MAPPING ... WITH
--- unaccent, english aborts with: text search dictionary "english" does not
--- exist).
---
--- Deliberately NOT included: a re-run of 005's provenance UPDATE. Its
--- `WHERE extractor IS NULL` guard corrupts rows the app writes with extractor
--- NULL and explicit provenance (verified: AMBIGUOUS/0.42/NULL became
--- USER/1.0/manual). The real risk is re-running 005 by hand; schema_migrations
--- (007) covers that for a proper runner.
-
+-- Conditional search_vec rebuild for installs whose column still uses
+-- 'english': rebuilds ONLY when needed (table filenode is stable on re-run).
 DO $$
 DECLARE needs_rebuild boolean;
 BEGIN
-  IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'ginapse') THEN
-    CREATE TEXT SEARCH CONFIGURATION ginapse (COPY = english);
-  END IF;
-  ALTER TEXT SEARCH CONFIGURATION ginapse
-    ALTER MAPPING FOR hword, hword_part, word WITH unaccent, english_stem;
-
   SELECT NOT EXISTS (
     SELECT 1
     FROM pg_attribute a
@@ -857,7 +703,6 @@ BEGIN
       AND a.attgenerated = 's'
       AND pg_get_expr(d.adbin, d.adrelid) LIKE '%ginapse%'
   ) INTO needs_rebuild;
-
   IF needs_rebuild THEN
     DROP INDEX IF EXISTS idx_obs_fts;
     ALTER TABLE observations DROP COLUMN IF EXISTS search_vec;
@@ -875,67 +720,15 @@ BEGIN
   END IF;
 END $$;
 
-INSERT INTO schema_migrations (name) VALUES ('008_v0.11_pg.sql')
+-- archivable_observations view (v0.3): a pinned, superseded or high-saliency
+-- observation is never archivable, even with low strength.
+CREATE OR REPLACE VIEW archivable_observations AS
+  SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
+  FROM observations
+  WHERE deleted_at IS NULL AND archived_at IS NULL
+    AND pinned = false AND superseded_by IS NULL
+    AND strength < 0.5 AND saliency < 0.3;
+
+INSERT INTO schema_migrations (name) VALUES ('postgres.sql')
 ON CONFLICT (name) DO NOTHING;
-
--- ── file: 009_v0.12_pg.sql ────────────────────────────────────────────
--- Migration 009 — v0.12 search_log retention index (PostgreSQL)
--- Run after 008, always with: psql -v ON_ERROR_STOP=1 -1 -f 009_v0.12_pg.sql
--- Idempotent.
---
--- ClickHouse expires search_log after 3 months (TTL, ttl_only_drop_parts).
--- PG grew forever, and purging by date seq-scanned: the only index was
--- (project, created_at), useless for a global `created_at < X` (verified on
--- PG 16.15 with 300k rows: Parallel Seq Scan -> Index Only Scan with this
--- index). The purge itself is left commented: run it from cron, not here.
-
-CREATE INDEX IF NOT EXISTS idx_search_log_created ON search_log (created_at);
-
--- Retention purge (3 months, same window as ClickHouse), run from cron:
--- DELETE FROM search_log WHERE created_at < (extract(epoch from now()) * 1000)::bigint - 3 * 31 * 86400 * 1000;
-
-INSERT INTO schema_migrations (name) VALUES ('009_v0.12_pg.sql')
-ON CONFLICT (name) DO NOTHING;
-
--- ── file: README.md ───────────────────────────────────────────────────
-# Non-D1 migrations
-
-This directory holds SQL migrations for engines OTHER than Cloudflare D1 / SQLite.
-
-`wrangler d1 migrations apply` globs every `*.sql` file in the configured
-`migrations_dir` and executes them against D1's SQLite parser. ClickHouse and
-PostgreSQL dialect files (e.g. `String` column types, UDFs) are rejected by D1
-with `code: 7500 SQLITE_ERROR`.
-
-To keep `pnpm run deploy` / `pnpm run setup:cf` working, these files live here,
-OUTSIDE the directory wrangler reads.
-
-Apply per engine, in this order, each file with multi-statement mode and
-ON_ERROR_STOP (PG: `psql -v ON_ERROR_STOP=1 -1 -f`; CH: `clickhouse-client
---multiquery <`):
-
-| Order | File | Engine | What |
-|------|------|--------|------|
-| 1 | `001_init_ch.sql` | ClickHouse | base schema; write rule for updated_at in header |
-| 2 | `002_tei_udf.sql` | ClickHouse | doc-only: embedding app-side/outbox; embedding_queue DDL with ORDER BY (obs_id, level) |
-| 3 | `003_v0.9_ch.sql` | ClickHouse | weak_observations = v0.3 predicate (CREATE OR REPLACE VIEW, atomic, replaces MV on CH>=26) |
-| 4 | `004_v0.10_ch.sql` | ClickHouse | embedding_queue migration via EXCHANGE TABLES (pending work survives); write rule in header. Idempotent |
-| 5 | `006_v0.6_session_keepalive_ch.sql` | ClickHouse | sessions.last_activity |
-| 1 | `001_init_pg.sql` | PostgreSQL | base schema (search_vec still 'english' here) |
-| 2 | `002_v0.3_pg.sql` | PostgreSQL | superseded_by, archivable_observations v0.3 |
-| 3 | `005_v0.5_edge_provenance_pg.sql` | PostgreSQL | relations provenance/confidence/extractor + backfill UPDATE (NOT re-runnable by hand — overwrites manual edits) |
-| 4 | `006_v0.6_session_keepalive_pg.sql` | PostgreSQL | sessions.last_activity |
-| 5 | `007_v0.10_pg.sql` | PostgreSQL | CHECKs a v0.10 (rationale/rationale_for/provenance), GIN jsonb_ops en beliefs, idx sessions, schema_migrations. Idempotent |
-| 6 | `008_v0.11_pg.sql` | PostgreSQL | FTS config 'ginapse' (unaccent + english_stem, weights A/B/C, no type); rebuilds search_vec ONLY if needed (filenode-stable on re-run). Idempotent |
-| 7 | `009_v0.12_pg.sql` | PostgreSQL | idx_search_log_created (retention purge commented, run from cron). Idempotent |
-
-Notes:
-- schema_migrations only records 007+; a runner adopting it must seed the
-  earlier files as already applied, or it will re-run 005 (which overwrites
-  manual relation edits).
-- GIN on beliefs uses jsonb_ops (supports both `?` and `@>`); jsonb_path_ops
-  is ~2.4x smaller but only supports `@>`.
-
-Do NOT move these back into `migrations/` unless `wrangler.jsonc` `migrations_dir`
-is changed to a SQLite-only subdirectory.
 

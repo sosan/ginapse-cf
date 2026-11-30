@@ -1,11 +1,31 @@
 -- ────────────────────────────────────────────────────────────────
 -- Ginapse schema — PostgreSQL (self-hosted)
 -- Requires: pg_trgm, unaccent extensions
--- Run: psql $DATABASE_URL -f migrations/001_init_pg.sql
+-- Run: psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
+--
+-- Single consolidated, IDEMPOTENT schema: safe on fresh installs AND on top
+-- of an existing deployment (IF NOT EXISTS / OR REPLACE / conditional
+-- rebuilds). It supersedes the old numbered files 001/002/005/006/007/008/009.
+--
+-- NOTE for pre-v0.5 installs: the one-time provenance backfill of old 005 is
+-- deliberately NOT here — its UPDATE overwrites manual edits when re-run, and
+-- its `WHERE extractor IS NULL` guard corrupts app-written rows (the app
+-- legitimately writes extractor NULL). schema_migrations is the guard.
 -- ────────────────────────────────────────────────────────────────
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 CREATE EXTENSION IF NOT EXISTS unaccent;
+
+-- FTS config: english stemming + unaccent (accents stop mattering).
+-- The dictionary is english_stem, NOT "english".
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_ts_config WHERE cfgname = 'ginapse') THEN
+    CREATE TEXT SEARCH CONFIGURATION ginapse (COPY = english);
+  END IF;
+  ALTER TEXT SEARCH CONFIGURATION ginapse
+    ALTER MAPPING FOR hword, hword_part, word WITH unaccent, english_stem;
+END $$;
 
 -- ── Observations ──────────────────────────────────────────────────
 
@@ -43,20 +63,21 @@ CREATE TABLE IF NOT EXISTS observations (
   deleted_at      BIGINT,
 
   created_at      BIGINT NOT NULL,
-  updated_at      BIGINT NOT NULL
+  updated_at      BIGINT NOT NULL,
+
+  superseded_by   TEXT
 );
 
--- Full-text search index (tsvector column for performance)
+-- Full-text search: weights title/topic_key A, content B, verbatim C.
+-- `type` is deliberately NOT in the vector (searching "decision" must not
+-- match every decision row).
 ALTER TABLE observations
   ADD COLUMN IF NOT EXISTS search_vec tsvector
   GENERATED ALWAYS AS (
-    to_tsvector('english',
-      coalesce(title, '') || ' ' ||
-      coalesce(content, '') || ' ' ||
-      coalesce(verbatim, '') || ' ' ||
-      coalesce(topic_key, '') || ' ' ||
-      coalesce(type, '')
-    )
+    setweight(to_tsvector('ginapse', coalesce(title, '')),     'A') ||
+    setweight(to_tsvector('ginapse', coalesce(topic_key, '')), 'A') ||
+    setweight(to_tsvector('ginapse', coalesce(content, '')),   'B') ||
+    setweight(to_tsvector('ginapse', coalesce(verbatim, '')),  'C')
   ) STORED;
 
 CREATE INDEX IF NOT EXISTS idx_obs_fts     ON observations USING GIN(search_vec);
@@ -75,7 +96,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   next_steps   TEXT,
   files        TEXT,
   started_at   BIGINT NOT NULL,
-  ended_at     BIGINT
+  ended_at     BIGINT,
+  last_activity BIGINT,
+  beliefs_formed TEXT NOT NULL DEFAULT '[]',
+  episode_id   TEXT
 );
 
 -- ── Relations ─────────────────────────────────────────────────────
@@ -214,11 +238,77 @@ CREATE INDEX IF NOT EXISTS idx_relations_target ON relations(target_id, strength
 -- Preference patterns
 CREATE INDEX IF NOT EXISTS idx_search_log_project ON search_log(project, created_at);
 
--- archivable_observations view (v0.2)
--- An observation is archivable when: low strength AND low saliency AND not pinned AND not archived
-DROP VIEW IF EXISTS archivable_observations;
-CREATE VIEW archivable_observations AS
+-- ── v0.10+: schema_migrations, CHECK repair, extra indexes ─────────
+-- CHECKs are replaced (not just added) so pre-v0.5 installs accept
+-- 'rationale' / 'rationale_for'. Idempotent.
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  name       TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE observations DROP CONSTRAINT IF EXISTS observations_type_check;
+ALTER TABLE observations ADD CONSTRAINT observations_type_check CHECK (type IN (
+  'bugfix','architecture','decision','pattern','config','discovery','learning','rationale'
+));
+ALTER TABLE relations DROP CONSTRAINT IF EXISTS relations_type_check;
+ALTER TABLE relations ADD CONSTRAINT relations_type_check CHECK (type IN (
+  'supersedes','contradicts','extends','related','caused_by','rationale_for'
+));
+ALTER TABLE relations DROP CONSTRAINT IF EXISTS relations_provenance_check;
+ALTER TABLE relations ADD CONSTRAINT relations_provenance_check
+  CHECK (provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS'));
+
+-- GIN on beliefs JSONB arrays (jsonb_ops supports both ? and @>;
+-- jsonb_path_ops is ~2.4x smaller but only @>).
+CREATE INDEX IF NOT EXISTS idx_beliefs_evidence     ON beliefs USING GIN (evidence_ids);
+CREATE INDEX IF NOT EXISTS idx_beliefs_contradicted ON beliefs USING GIN (contradicted_by);
+
+-- Sessions timeline + search_log retention index (purge by date was a seq
+-- scan with only (project, created_at)).
+CREATE INDEX IF NOT EXISTS idx_sessions_project_time ON sessions (project, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_search_log_created ON search_log (created_at);
+-- Retention purge (3 months, same window as ClickHouse), run from cron:
+-- DELETE FROM search_log WHERE created_at < (extract(epoch from now()) * 1000)::bigint - 3 * 31 * 86400 * 1000;
+
+-- Conditional search_vec rebuild for installs whose column still uses
+-- 'english': rebuilds ONLY when needed (table filenode is stable on re-run).
+DO $$
+DECLARE needs_rebuild boolean;
+BEGIN
+  SELECT NOT EXISTS (
+    SELECT 1
+    FROM pg_attribute a
+    JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+    WHERE a.attrelid = 'observations'::regclass
+      AND a.attname = 'search_vec'
+      AND a.attgenerated = 's'
+      AND pg_get_expr(d.adbin, d.adrelid) LIKE '%ginapse%'
+  ) INTO needs_rebuild;
+  IF needs_rebuild THEN
+    DROP INDEX IF EXISTS idx_obs_fts;
+    ALTER TABLE observations DROP COLUMN IF EXISTS search_vec;
+    ALTER TABLE observations ADD COLUMN search_vec tsvector
+      GENERATED ALWAYS AS (
+        setweight(to_tsvector('ginapse', coalesce(title, '')),     'A') ||
+        setweight(to_tsvector('ginapse', coalesce(topic_key, '')), 'A') ||
+        setweight(to_tsvector('ginapse', coalesce(content, '')),   'B') ||
+        setweight(to_tsvector('ginapse', coalesce(verbatim, '')),  'C')
+      ) STORED;
+    CREATE INDEX idx_obs_fts ON observations USING GIN (search_vec);
+    RAISE NOTICE 'search_vec reconstruido con ginapse';
+  ELSE
+    RAISE NOTICE 'search_vec ya usa ginapse: sin cambios';
+  END IF;
+END $$;
+
+-- archivable_observations view (v0.3): a pinned, superseded or high-saliency
+-- observation is never archivable, even with low strength.
+CREATE OR REPLACE VIEW archivable_observations AS
   SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed
   FROM observations
-  WHERE deleted_at IS NULL AND archived_at IS NULL AND pinned = false
+  WHERE deleted_at IS NULL AND archived_at IS NULL
+    AND pinned = false AND superseded_by IS NULL
     AND strength < 0.5 AND saliency < 0.3;
+
+INSERT INTO schema_migrations (name) VALUES ('postgres.sql')
+ON CONFLICT (name) DO NOTHING;

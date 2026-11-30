@@ -8,7 +8,7 @@
 # statement per request; clickhouse-client needs --multiquery).
 set -e
 db="${CLICKHOUSE_DB:-default}"
-for f in /docker-entrypoint-initdb.d/migrations/*_ch.sql; do
+for f in /docker-entrypoint-initdb.d/migrations/clickhouse.sql; do
   echo "initdb: applying $f to database $db"
   clickhouse-client --database "$db" --multiquery < "$f"
 done

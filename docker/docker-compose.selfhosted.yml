@@ -22,10 +22,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-ginapse}
     volumes:
       - postgres-data:/var/lib/postgresql/data
-      - ../migrations/other-engines/001_init_pg.sql:/docker-entrypoint-initdb.d/001_init_pg.sql:ro
-      - ../migrations/other-engines/002_v0.3_pg.sql:/docker-entrypoint-initdb.d/002_v0.3_pg.sql:ro
-      - ../migrations/other-engines/005_v0.5_edge_provenance_pg.sql:/docker-entrypoint-initdb.d/005_v0.5_edge_provenance_pg.sql:ro
-      - ../migrations/other-engines/006_v0.6_session_keepalive_pg.sql:/docker-entrypoint-initdb.d/006_v0.6_session_keepalive_pg.sql:ro
+      - ../migrations/other-engines/postgres.sql:/docker-entrypoint-initdb.d/001_postgres.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s

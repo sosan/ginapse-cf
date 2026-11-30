@@ -1,14 +1,10 @@
 // Package store — PostgreSQL adapter for the core Store port (the Go
 // counterpart of src/adapters/self-hosted/PostgresStore.ts).
 //
-// The schema is provisioned outside the binary, like TS. Apply, in order:
+// The schema is provisioned outside the binary, like TS. Apply the single
+// consolidated, idempotent file (safe on fresh installs and existing ones):
 //
-//	psql $DATABASE_URL -f migrations/other-engines/001_init_pg.sql
-//	psql $DATABASE_URL -f migrations/other-engines/002_v0.3_pg.sql
-//	psql $DATABASE_URL -f migrations/other-engines/005_v0.5_edge_provenance_pg.sql
-//	psql $DATABASE_URL -f migrations/other-engines/006_v0.6_session_keepalive_pg.sql
-//
-// 005/006 are idempotent (IF NOT EXISTS); 001 must be first.
+//	psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
 package store
 
 import (

@@ -155,7 +155,7 @@ func (s *Store) Update(id string, patch map[string]any) error {
 }
 
 // updateState — state-only writes (decay, archive): keep the updated_at that
-// was read. Write rule (migrations/other-engines/004_v0.10_ch.sql): only
+// was read. Write rule (migrations/other-engines/clickhouse.sql header): only
 // content changes bump the ReplacingMergeTree version; a stale access write
 // that bumps updated_at would overwrite a newer concurrent edit (lost update,
 // verified on chDB 26.11).

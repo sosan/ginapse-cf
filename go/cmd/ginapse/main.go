@@ -307,7 +307,7 @@ func buildLocalRuntime() (*backendRuntime, error) {
 // buildSelfHostedRuntime — Fase 8 self-hosted wiring: Postgres for the
 // relational/FTS port and Qdrant for the four palace levels.
 //
-//	psql $DATABASE_URL -f migrations/other-engines/001_init_pg.sql (+002/005/006)
+//	psql -v ON_ERROR_STOP=1 -1 $DATABASE_URL -f migrations/other-engines/postgres.sql
 //	DATABASE_URL=postgres://... QDRANT_URL=http://localhost:6333 \
 //	  ginapse serve --backend selfhosted
 //

@@ -268,3 +268,85 @@ func TestLiveProjectionFinalInteraction(t *testing.T) {
 		t.Fatalf("FINAL + force_optimize_projection must fail with 584, got: %v", err)
 	}
 }
+
+// Write rule (004_v0.10_ch.sql): UpdateDecay is a state write — it must keep
+// the read updated_at so a stale access write cannot overwrite a newer edit
+// (lost update verified on chDB 26.11 when updated_at was bumped).
+func TestLiveUpdateDecayPreservesVersion(t *testing.T) {
+	st, q := liveStore(t, 4)
+	now := int64(1700000000000)
+	obs := core.Observation{
+		ID: "decay-1", Title: "t", Type: core.ObsDecision, Content: "V2 edit",
+		Project: "p", SessionID: "s", ContentHash: "h", Strength: 0.9,
+		LastAccessed: now, CreatedAt: now, UpdatedAt: 2000,
+	}
+	if _, err := st.Save(obs); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.UpdateDecay("decay-1", 0.5, 1, now); err != nil {
+		t.Fatal(err)
+	}
+	rows := liveQ(t, q, "SELECT content, access_count, strength, updated_at FROM observations FINAL WHERE id = 'decay-1'", nil)
+	if len(rows) != 1 {
+		t.Fatalf("rows = %#v", rows)
+	}
+	if rows[0]["content"] != "V2 edit" || toInt64(rows[0]["updated_at"]) != 2000 {
+		t.Fatalf("state write must preserve content+version: %#v", rows[0])
+	}
+	if toInt64(rows[0]["access_count"]) != 1 || toFloat64(rows[0]["strength"]) != 0.5 {
+		t.Fatalf("decay fields not applied: %#v", rows[0])
+	}
+}
+
+// 004_v0.10_ch.sql: embedding_queue migrates by EXCHANGE TABLES keeping the
+// latest state per (obs_id, level) — pending work must survive (a DROP+CREATE
+// lost 500 pending rows, verified on chDB 26.11).
+func TestLiveEmbeddingQueueMigrationPreservesPending(t *testing.T) {
+	_, q := liveStore(t, 4)
+	ctx := context.Background()
+	liveExec(t, q, "CREATE TABLE embedding_queue (obs_id String, content_hash String, level LowCardinality(String), status LowCardinality(String) DEFAULT 'pending', attempts UInt32 DEFAULT 0, queued_at Int64 CODEC(DoubleDelta, ZSTD(1)), updated_at Int64 DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (status, obs_id, level)")
+	if err := q.ExecData(ctx, "ginapse", "INSERT INTO embedding_queue (obs_id, content_hash, level, status, queued_at, updated_at) FORMAT JSONEachRow",
+		`{"obs_id":"o1","content_hash":"h","level":"drawer","status":"pending","queued_at":1,"updated_at":1}`+"\n"+
+			`{"obs_id":"o1","content_hash":"h","level":"drawer","status":"done","queued_at":1,"updated_at":2}`); err != nil {
+		t.Fatal(err)
+	}
+	// 500 pending rows with the old key.
+	liveExec(t, q, "INSERT INTO embedding_queue (obs_id, content_hash, level, status, queued_at, updated_at) SELECT 'o'||toString(number), 'h', 'drawer', 'pending', 1, 1 FROM numbers(500)")
+	before := liveQ(t, q, "SELECT count() AS n FROM embedding_queue WHERE status = 'pending'", nil)
+	if toInt64(before[0]["n"]) != 501 {
+		t.Fatalf("setup: pending = %v", before[0]["n"])
+	}
+
+	// The 004 sequence.
+	liveExec(t, q, "CREATE TABLE IF NOT EXISTS embedding_queue_v2 (obs_id String, content_hash String, level LowCardinality(String), status LowCardinality(String) DEFAULT 'pending', attempts UInt32 DEFAULT 0, queued_at Int64 CODEC(DoubleDelta, ZSTD(1)), updated_at Int64 DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (obs_id, level)")
+	liveExec(t, q, "INSERT INTO embedding_queue_v2 SELECT obs_id, any(content_hash), level, argMax(status, updated_at), argMax(attempts, updated_at), any(queued_at), argMax(updated_at, updated_at) FROM embedding_queue GROUP BY obs_id, level")
+	liveExec(t, q, "EXCHANGE TABLES embedding_queue AND embedding_queue_v2")
+	liveExec(t, q, "DROP TABLE embedding_queue_v2")
+
+	// New key: one row per (obs_id, level); pending rows preserved.
+	pending := liveQ(t, q, "SELECT count() AS n FROM embedding_queue FINAL WHERE status = 'pending'", nil)
+	if toInt64(pending[0]["n"]) != 500 {
+		t.Fatalf("pending after migration = %v, want 500 (o1 collapsed to done)", pending[0]["n"])
+	}
+	total := liveQ(t, q, "SELECT count() AS n FROM embedding_queue FINAL", nil)
+	if toInt64(total[0]["n"]) != 501 {
+		t.Fatalf("rows after migration = %v, want 501", total[0]["n"])
+	}
+	ddl := liveQ(t, q, "SHOW CREATE TABLE embedding_queue", nil)
+	s, _ := ddl[0]["statement"].(string)
+	if !strings.Contains(s, "ORDER BY (obs_id, level)") {
+		t.Fatalf("ORDER BY must be (obs_id, level): %s", s)
+	}
+}
+
+func toFloat64(v any) float64 {
+	switch x := v.(type) {
+	case float64:
+		return x
+	case float32:
+		return float64(x)
+	case int64:
+		return float64(x)
+	}
+	return 0
+}

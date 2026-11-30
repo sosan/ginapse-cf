@@ -69,7 +69,7 @@ func pgMigrationsAll(t *testing.T, db *sql.DB) {
 	for _, m := range []string{
 		"001_init_pg.sql", "002_v0.3_pg.sql",
 		"005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql",
-		"007_v0.10_pg.sql", "008_v0.11_pg.sql",
+		"007_v0.10_pg.sql", "008_v0.11_pg.sql", "009_v0.12_pg.sql",
 	} {
 		applyPGMigration(t, db, m)
 	}
@@ -307,22 +307,50 @@ func TestPGLive005RerunOverwritesManualEdits(t *testing.T) {
 	if after == before {
 		t.Fatalf("characterization changed: re-running 005 no longer overwrites (before=%s after=%s)", before, after)
 	}
-	t.Logf("re-running 005 overwrote manual edit: %s -> %s (known hazard)", before, after)
+	t.Logf("re-running 005 overwrote manual edit: %s -> %s (known hazard; schema_migrations is the guard)", before, after)
 
-	// 008's guarded backfill (WHERE extractor IS NULL) must restore nothing and
-	// must not touch the manually classified row either.
-	applyPGMigration(t, db, "007_v0.10_pg.sql")
-	applyPGMigration(t, db, "008_v0.11_pg.sql")
-	guarded := pgScalar(t, db, `SELECT provenance||'|'||extractor FROM relations WHERE type='extends'`)
-	if guarded != "EXTRACTED|auto-similarity" {
-		t.Fatalf("008 backfill must classify the unclassified row, got %s", guarded)
-	}
-	if _, err := db.Exec(`INSERT INTO relations(source_id,target_id,type,evidence,created_at,provenance,confidence,extractor) VALUES ('d1','d2','related','manual note',1,'USER',1.0,'manual-review')`); err != nil {
+	// 008 contains NO provenance UPDATE (a WHERE extractor IS NULL guard would
+	// corrupt app-written rows that legitimately have extractor NULL): it must
+	// leave relations byte-identical, including an AMBIGUOUS/NULL row.
+	if _, err := db.Exec(`INSERT INTO relations(source_id,target_id,type,evidence,created_at,provenance,confidence,extractor) VALUES ('d1','d2','related','llm-judge: parecen relacionadas',1,'AMBIGUOUS',0.42,NULL)`); err != nil {
 		t.Fatal(err)
 	}
-	applyPGMigration(t, db, "008_v0.11_pg.sql") // re-run: idempotent, guarded
-	kept := pgScalar(t, db, `SELECT provenance||'|'||extractor FROM relations WHERE type='related'`)
-	if kept != "USER|manual-review" {
-		t.Fatalf("008 must not overwrite classified rows (WHERE extractor IS NULL), got %s", kept)
+	applyPGMigration(t, db, "007_v0.10_pg.sql")
+	applyPGMigration(t, db, "008_v0.11_pg.sql")
+	applyPGMigration(t, db, "008_v0.11_pg.sql") // re-run: idempotent
+	got := pgScalar(t, db, `SELECT provenance||'|'||confidence::text||'|'||coalesce(extractor,'<NULL>') FROM relations WHERE type='related'`)
+	if got != "AMBIGUOUS|0.42|<NULL>" {
+		t.Fatalf("008 must not touch relations (app writes extractor NULL on purpose), got %s", got)
+	}
+}
+
+// 008 rebuilds search_vec only when it does not already use 'ginapse': the
+// table filenode must change on the first run and stay put on the second.
+func TestPGLive008DoesNotRewriteTableOnRerun(t *testing.T) {
+	db := pgLiveSchema(t)
+	for _, m := range []string{"001_init_pg.sql", "002_v0.3_pg.sql", "005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql", "007_v0.10_pg.sql"} {
+		applyPGMigration(t, db, m)
+	}
+	f0 := pgScalar(t, db, `SELECT pg_relation_filenode('observations')::text`)
+	applyPGMigration(t, db, "008_v0.11_pg.sql")
+	f1 := pgScalar(t, db, `SELECT pg_relation_filenode('observations')::text`)
+	if f0 == f1 {
+		t.Fatalf("first 008 run must rebuild search_vec (filenode %s -> %s)", f0, f1)
+	}
+	applyPGMigration(t, db, "008_v0.11_pg.sql")
+	f2 := pgScalar(t, db, `SELECT pg_relation_filenode('observations')::text`)
+	if f1 != f2 {
+		t.Fatalf("second 008 run must NOT rewrite the table (filenode %s -> %s)", f1, f2)
+	}
+}
+
+// 009 adds the created_at index on search_log (purge by date was a seq scan
+// with only (project, created_at)).
+func TestPGLive009SearchLogCreatedIndex(t *testing.T) {
+	db := pgLiveSchema(t)
+	pgMigrationsAll(t, db)
+	n := pgScalar(t, db, `SELECT count(*)::text FROM pg_indexes WHERE tablename='search_log' AND indexname='idx_search_log_created'`)
+	if n != "1" {
+		t.Fatalf("idx_search_log_created missing")
 	}
 }

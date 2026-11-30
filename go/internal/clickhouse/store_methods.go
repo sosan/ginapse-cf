@@ -151,13 +151,28 @@ func (s *Store) selectObsRow(id string) (map[string]any, bool, error) {
 // Update — ClickHouse is append-only: read, merge the patch, insert a new row
 // with a fresh updated_at (the ReplacingMergeTree version column).
 func (s *Store) Update(id string, patch map[string]any) error {
+	return s.update(id, patch, true)
+}
+
+// updateState — state-only writes (decay, archive): keep the updated_at that
+// was read. Write rule (migrations/other-engines/004_v0.10_ch.sql): only
+// content changes bump the ReplacingMergeTree version; a stale access write
+// that bumps updated_at would overwrite a newer concurrent edit (lost update,
+// verified on chDB 26.11).
+func (s *Store) updateState(id string, patch map[string]any) error {
+	return s.update(id, patch, false)
+}
+
+func (s *Store) update(id string, patch map[string]any, bumpVersion bool) error {
 	row, found, err := s.selectObsRow(id)
 	if err != nil || !found {
 		return err
 	}
 	applyPatch(row, patch)
 	row["id"] = id
-	row["updated_at"] = nowMs()
+	if bumpVersion {
+		row["updated_at"] = nowMs()
+	}
 	return s.insertRows("observations", obsColumns, []map[string]any{row})
 }
 
@@ -385,14 +400,15 @@ func (s *Store) FindByTopicKey(topicKey, project, scope string) (core.Observatio
 // ── Decay ────────────────────────────────────────────────────────
 
 func (s *Store) UpdateDecay(id string, strength float64, accessCount, lastAccessed int64) error {
-	return s.Update(id, map[string]any{
+	// State-only write: preserve the read updated_at (see updateState).
+	return s.updateState(id, map[string]any{
 		"strength": strength, "access_count": accessCount,
-		"last_accessed": lastAccessed, "updated_at": nowMs(),
+		"last_accessed": lastAccessed,
 	})
 }
 
 func (s *Store) Archive(id string) error {
-	return s.Update(id, map[string]any{"archived_at": nowMs()})
+	return s.updateState(id, map[string]any{"archived_at": nowMs()})
 }
 
 func (s *Store) Reinforce(id string) error {

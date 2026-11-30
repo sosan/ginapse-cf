@@ -196,6 +196,43 @@ func TestUpdateMergesAndReinserts(t *testing.T) {
 	}
 }
 
+// State-only writes (decay/archive) must PRESERVE the read updated_at: only
+// content changes bump the ReplacingMergeTree version, otherwise a stale
+// access write overwrites a newer concurrent edit (lost update, chDB 26.11).
+func TestUpdateDecayPreservesVersion(t *testing.T) {
+	fake := &chFake{rows: map[string][]map[string]any{
+		"FROM observations FINAL WHERE id": {{
+			"id": "obs-1", "title": "Old", "type": "learning", "content": "Body",
+			"verbatim": "", "topic_key": "", "scope": "project", "project": "demo",
+			"room": "", "session_id": "sess", "agent": "", "prompt_context": "",
+			"privacy": "public", "content_hash": "hash", "strength": 0.4,
+			"access_count": 2, "last_accessed": 5, "archived_at": 0,
+			"duplicate_count": 0, "revision_count": 0, "last_seen_at": 0,
+			"deleted_at": 0, "created_at": 10, "updated_at": 11,
+			"saliency": 0.2, "pinned": 0, "relation_degree": 0,
+			"contradiction_count": 0, "project_centrality": 0, "evidence_count": 1,
+			"merged_from": "", "superseded_by": "",
+		}},
+	}}
+	s := newStore(t, fake)
+	if err := s.UpdateDecay("obs-1", 0.5, 3, 99); err != nil {
+		t.Fatal(err)
+	}
+	row := fake.lastInsert(t).rows[0]
+	if row["access_count"] != float64(3) || row["last_accessed"] != float64(99) || row["strength"] != 0.5 {
+		t.Fatalf("decay fields not applied: %#v", row)
+	}
+	if row["updated_at"] != float64(11) {
+		t.Fatalf("UpdateDecay must keep the read updated_at (11), got %#v — lost-update hazard", row["updated_at"])
+	}
+	if err := s.Archive("obs-1"); err != nil {
+		t.Fatal(err)
+	}
+	if row := fake.lastInsert(t).rows[0]; row["updated_at"] != float64(11) {
+		t.Fatalf("Archive must keep the read updated_at (11), got %#v", row["updated_at"])
+	}
+}
+
 func TestSearchBuildsParamsAndNormalizesScore(t *testing.T) {
 	fake := &chFake{rows: map[string][]map[string]any{
 		"FROM observations FINAL": {{

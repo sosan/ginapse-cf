@@ -15,6 +15,7 @@ OUTSIDE the directory wrangler reads.
 | `001_init_ch.sql` | ClickHouse |
 | `002_tei_udf.sql` | ClickHouse (doc: embedding app-side/outbox; las UDFs SQL no pueden llamar a TEI) |
 | `006_v0.6_session_keepalive_ch.sql` | ClickHouse |
+| `007_v0.10_pg.sql` | PostgreSQL (CHECKs a v0.10, GIN en beliefs, índice sessions, schema_migrations; idempotente) |
 | `003_v0.9_ch.sql` | ClickHouse (weak_observations = predicado v0.3 de PG; DROP VIEW falla si era MV, ver cabecera) |
 | `001_init_pg.sql` | PostgreSQL |
 | `002_v0.3_pg.sql` | PostgreSQL |

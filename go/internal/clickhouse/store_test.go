@@ -45,6 +45,7 @@ func (f *chFake) server(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `{"1":1}`)
 		case strings.HasPrefix(query, "ALTER TABLE"), strings.HasPrefix(query, "CREATE TABLE"),
 			strings.HasPrefix(query, "CREATE DATABASE"), strings.HasPrefix(query, "CREATE VIEW"),
+			strings.HasPrefix(query, "CREATE OR REPLACE VIEW"), strings.HasPrefix(query, "DROP MATERIALIZED VIEW"),
 			strings.HasPrefix(query, "DELETE FROM"):
 			f.statements = append(f.statements, query)
 			f.lastSQL = query
@@ -260,7 +261,7 @@ func TestEnsureSchemaWeakViewMatchesPGPredicate(t *testing.T) {
 	newStore(t, fake)
 	joined := strings.Join(fake.statements, "\n")
 	for _, want := range []string{
-		"weak_observations", "pinned = 0", "superseded_by = ''",
+		"CREATE OR REPLACE VIEW weak_observations", "pinned = 0", "superseded_by = ''",
 		"strength < 0.5", "saliency < 0.3",
 	} {
 		if !strings.Contains(joined, want) {

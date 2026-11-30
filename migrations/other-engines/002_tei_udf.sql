@@ -41,7 +41,13 @@
 --     status       LowCardinality(String) DEFAULT 'pending',  -- pending|done|failed
 --     attempts     UInt32   DEFAULT 0,
 --     queued_at    Int64    CODEC(DoubleDelta, ZSTD(1)),
---     updated_at   Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+--     updated_at   Int64    DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1))
 -- )
 -- ENGINE = ReplacingMergeTree(updated_at)
--- ORDER BY (status, obs_id, level);
+-- ORDER BY (obs_id, level);
+--
+-- ORDER BY must NOT include `status`: with (status, obs_id, level) the
+-- 'pending' and 'done' rows of the same (obs_id, level) are different keys and
+-- both stay visible even after OPTIMIZE FINAL (verified on chDB 26.11).
+-- With (obs_id, level) only the newest survives — but then every read must
+-- use FINAL, because without it the pre-merge 'pending' row is still counted.

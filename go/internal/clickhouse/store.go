@@ -219,9 +219,10 @@ func (s *Store) EnsureSchema() error {
 		ENGINE = MergeTree()
 		ORDER BY (dataset_id, created_at, id)`,
 		// Same predicate as archivable_observations in PG/SQLite (v0.3).
-		// (Dropped above first: CREATE VIEW IF NOT EXISTS would keep the old
-		// definition on existing installs.)
-		`CREATE VIEW IF NOT EXISTS weak_observations AS
+		// CREATE OR REPLACE is atomic (no window where the decay job fails
+		// because the view is missing) and, on CH >= 26, also replaces an old
+		// MATERIALIZED VIEW of the same name.
+		`CREATE OR REPLACE VIEW weak_observations AS
 		SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 		FROM observations FINAL
 		WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0
@@ -303,14 +304,6 @@ func (s *Store) EnsureSchema() error {
 		ENGINE = MergeTree()
 		ORDER BY (project, session_id, flushed_at)`,
 	)
-	// Old installs may have weak_observations as a MATERIALIZED VIEW (or with
-	// the pre-v0.3 definition); DROP of the wrong kind errors, so ignore both.
-	for _, drop := range []string{
-		"DROP MATERIALIZED VIEW IF EXISTS weak_observations",
-		"DROP VIEW IF EXISTS weak_observations",
-	} {
-		_ = s.exec(drop, nil)
-	}
 	for _, statement := range statements {
 		if err := s.exec(statement, nil); err != nil {
 			return fmt.Errorf("clickhouse schema: %w", err)

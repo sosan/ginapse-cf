@@ -210,6 +210,16 @@ func validPGIdentifier(value string) bool {
 	return true
 }
 
+// pgEmptyAsNull — ” must become NULL for topic_key (see Save): the unique
+// index idx_topic_key counts ” as a value while NULLs never collide, and
+// ClickHouse stores ” by default, so a CH->PG sync would hit duplicate key.
+func pgEmptyAsNull(s *string) any {
+	if s == nil || *s == "" {
+		return nil
+	}
+	return *s
+}
+
 func (s *PostgresStore) Save(o core.Observation) (core.SaveResult, error) {
 	_, err := s.db.Exec(`INSERT INTO observations (
 		id, title, type, content, verbatim, topic_key, scope, project, room, session_id,
@@ -220,7 +230,7 @@ func (s *PostgresStore) Save(o core.Observation) (core.SaveResult, error) {
 	) VALUES (
 		$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
 		$25,$26,$27,$28,$29,$30,$31
-	)`, o.ID, o.Title, o.Type, o.Content, o.Verbatim, o.TopicKey, o.Scope, o.Project,
+	)`, o.ID, o.Title, o.Type, o.Content, o.Verbatim, pgEmptyAsNull(o.TopicKey), o.Scope, o.Project,
 		o.Room, o.SessionID, o.Agent, o.PromptContext, o.Privacy, o.ContentHash, o.Strength,
 		o.AccessCount, o.LastAccessed, o.ArchivedAt, o.Saliency, o.Pinned, o.RelationDegree,
 		o.ContradictionCount, o.ProjectCentrality, o.EvidenceCount, nil, o.DuplicateCnt,
@@ -272,7 +282,7 @@ func (s *PostgresStore) Search(query string, opts core.SearchOpts) ([]core.Searc
 	if query == "*" {
 		return s.searchAll(opts)
 	}
-	conditions := []string{"o.deleted_at IS NULL", "o.search_vec @@ plainto_tsquery('english', $1)"}
+	conditions := []string{"o.deleted_at IS NULL", "o.search_vec @@ websearch_to_tsquery('ginapse', $1)"}
 	args := []any{query}
 	if !opts.IncludeArchived {
 		conditions = append(conditions, "o.archived_at IS NULL")
@@ -290,7 +300,7 @@ func (s *PostgresStore) Search(query string, opts core.SearchOpts) ([]core.Searc
 		limit = 10
 	}
 	args = append(args, limit)
-	rows, err := s.db.Query(fmt.Sprintf(`SELECT o.*, ts_rank(o.search_vec, plainto_tsquery('english', $1))::double precision AS _rank
+	rows, err := s.db.Query(fmt.Sprintf(`SELECT o.*, ts_rank(o.search_vec, websearch_to_tsquery('ginapse', $1))::double precision AS _rank
 		FROM observations o WHERE %s ORDER BY _rank DESC LIMIT $%d`, strings.Join(conditions, " AND "), len(args)), args...)
 	if err != nil {
 		return nil, err
@@ -556,6 +566,9 @@ func (s *PostgresStore) FindByHash(hash, project string, since int64) (core.Obse
 }
 
 func (s *PostgresStore) FindByTopicKey(topicKey, project, scope string) (core.Observation, bool, error) {
+	if topicKey == "" {
+		return core.Observation{}, false, nil
+	}
 	return s.queryObservation("SELECT * FROM observations WHERE topic_key=$1 AND project=$2 AND scope=$3 AND deleted_at IS NULL LIMIT 1", topicKey, project, scope)
 }
 

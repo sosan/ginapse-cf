@@ -69,7 +69,7 @@ func pgMigrationsAll(t *testing.T, db *sql.DB) {
 	for _, m := range []string{
 		"001_init_pg.sql", "002_v0.3_pg.sql",
 		"005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql",
-		"007_v0.10_pg.sql",
+		"007_v0.10_pg.sql", "008_v0.11_pg.sql",
 	} {
 		applyPGMigration(t, db, m)
 	}
@@ -190,45 +190,62 @@ func TestPGLiveTopicKeyEmptyVsNull(t *testing.T) {
 	}
 }
 
-// FTS characterization: search_vec is pinned to 'english', so Spanish queries
-// without stemming match nothing; the unaccent+simple 'ginapse' config matches
-// with and without accents; and `type` is mixed into the vector, so searching
-// 'decision' matches every decision row.
+// FTS: before 008, search_vec is pinned to 'english' and mixes `type` into the
+// vector (Spanish queries match nothing; 'decision' matches every decision).
+// After 008, the 'ginapse' config (english stemming + unaccent) matches with
+// and without accents, weights title over content, and drops the type token.
 func TestPGLiveFTSConfig(t *testing.T) {
 	db := pgLiveSchema(t)
-	pgMigrationsAll(t, db)
+	for _, m := range []string{"001_init_pg.sql", "002_v0.3_pg.sql", "005_v0.5_edge_provenance_pg.sql", "006_v0.6_session_keepalive_pg.sql", "007_v0.10_pg.sql"} {
+		applyPGMigration(t, db, m)
+	}
 
 	if _, err := db.Exec(`INSERT INTO observations(id,title,type,content,project,session_id,content_hash,last_accessed,created_at,updated_at)
-		VALUES ('s1','Decisión de configuración','decision','Se cambió la configuración de las sesiones y los índices','p','s','h',0,1,1)`); err != nil {
+		VALUES ('s1','Decisión de configuración','decision','Se cambió la configuración de las sesiones y los índices','p','s','h',0,1,1),
+		       ('s2','Retry de la cola','bugfix','Los reintentos fallaban','p','s','h',0,1,1)`); err != nil {
 		t.Fatal(err)
 	}
+	// Pre-008 characterization: english config does not stem Spanish.
 	for _, q := range []string{"configuraciones", "configuracion", "indice"} {
 		n := pgScalar(t, db, `SELECT count(*)::text FROM observations WHERE search_vec @@ plainto_tsquery('english', $1)`, q)
 		if n != "0" {
 			t.Fatalf("english config unexpectedly matched %q (characterization: want 0)", q)
 		}
 	}
-
-	// Proposed config (NOT applied to the schema): unaccent over simple.
-	for _, stmt := range []string{
-		`CREATE TEXT SEARCH CONFIGURATION ginapse (COPY = simple)`,
-		`ALTER TEXT SEARCH CONFIGURATION ginapse ALTER MAPPING FOR hword, hword_part, word WITH unaccent, simple`,
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			t.Fatal(err)
-		}
+	// Pre-008: `type` is inside search_vec, so 'decision' matches via the token.
+	n := pgScalar(t, db, `SELECT count(*)::text FROM observations WHERE search_vec @@ plainto_tsquery('english', 'decision')`)
+	if n != "1" {
+		t.Fatalf("pre-008: type token should make 'decision' match s1, got %s", n)
 	}
-	for _, q := range []string{"configuración", "configuracion", "Decision"} {
-		n := pgScalar(t, db, `SELECT count(*)::text FROM observations WHERE to_tsvector('ginapse', title||' '||content) @@ plainto_tsquery('ginapse', $1)`, q)
+
+	applyPGMigration(t, db, "008_v0.11_pg.sql")
+
+	// Post-008: unaccent+english matches with and without accents.
+	for _, q := range []string{"configuración", "configuracion", "configuraciones", "indice", "índices"} {
+		n := pgScalar(t, db, `SELECT count(*)::text FROM observations WHERE search_vec @@ websearch_to_tsquery('ginapse', $1)`, q)
 		if n != "1" {
 			t.Fatalf("ginapse config must match %q, got %s", q, n)
 		}
 	}
-
-	// `type` is part of search_vec: 'decision' matches via the type token.
-	vec := pgScalar(t, db, "SELECT search_vec::text FROM observations WHERE id='s1'")
-	if !strings.Contains(vec, "'decision'") && !strings.Contains(vec, "decision") {
-		t.Fatalf("search_vec should contain the type token: %s", vec)
+	// Post-008: type is no longer in the vector.
+	n = pgScalar(t, db, `SELECT count(*)::text FROM observations WHERE search_vec @@ websearch_to_tsquery('ginapse', 'decision')`)
+	if n != "0" {
+		t.Fatalf("post-008: 'decision' must not match via the type token, got %s", n)
+	}
+	// Weights: title match (s1, 'cola' only in s2's content... use 'configuración'
+	// in title of s1 vs content) — rank title hit above content-only hit.
+	rank := pgScalar(t, db, `SELECT id FROM observations WHERE search_vec @@ websearch_to_tsquery('ginapse', 'cola') ORDER BY ts_rank(search_vec, websearch_to_tsquery('ginapse', 'cola')) DESC LIMIT 1`)
+	if rank != "s2" {
+		t.Fatalf("rank query: want s2, got %s", rank)
+	}
+	// title weight A beats content weight B for the same term.
+	if _, err := db.Exec(`INSERT INTO observations(id,title,type,content,project,session_id,content_hash,last_accessed,created_at,updated_at)
+		VALUES ('s3','Cola en el título','pattern','nada relevante aquí','p','s','h',0,1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	top := pgScalar(t, db, `SELECT id FROM observations WHERE search_vec @@ websearch_to_tsquery('ginapse', 'cola') ORDER BY ts_rank(search_vec, websearch_to_tsquery('ginapse', 'cola')) DESC LIMIT 1`)
+	if top != "s3" {
+		t.Fatalf("title (weight A) must outrank content (weight B): want s3, got %s", top)
 	}
 }
 
@@ -288,7 +305,24 @@ func TestPGLive005RerunOverwritesManualEdits(t *testing.T) {
 	applyPGMigration(t, db, "005_v0.5_edge_provenance_pg.sql") // re-run
 	after := pgScalar(t, db, `SELECT provenance||'|'||extractor FROM relations WHERE type='extends'`)
 	if after == before {
-		t.Fatalf("characterization changed: re-running 005 no longer overwrites (before=%s after=%s) — apply the WHERE extractor IS NULL fix", before, after)
+		t.Fatalf("characterization changed: re-running 005 no longer overwrites (before=%s after=%s)", before, after)
 	}
 	t.Logf("re-running 005 overwrote manual edit: %s -> %s (known hazard)", before, after)
+
+	// 008's guarded backfill (WHERE extractor IS NULL) must restore nothing and
+	// must not touch the manually classified row either.
+	applyPGMigration(t, db, "007_v0.10_pg.sql")
+	applyPGMigration(t, db, "008_v0.11_pg.sql")
+	guarded := pgScalar(t, db, `SELECT provenance||'|'||extractor FROM relations WHERE type='extends'`)
+	if guarded != "EXTRACTED|auto-similarity" {
+		t.Fatalf("008 backfill must classify the unclassified row, got %s", guarded)
+	}
+	if _, err := db.Exec(`INSERT INTO relations(source_id,target_id,type,evidence,created_at,provenance,confidence,extractor) VALUES ('d1','d2','related','manual note',1,'USER',1.0,'manual-review')`); err != nil {
+		t.Fatal(err)
+	}
+	applyPGMigration(t, db, "008_v0.11_pg.sql") // re-run: idempotent, guarded
+	kept := pgScalar(t, db, `SELECT provenance||'|'||extractor FROM relations WHERE type='related'`)
+	if kept != "USER|manual-review" {
+		t.Fatalf("008 must not overwrite classified rows (WHERE extractor IS NULL), got %s", kept)
+	}
 }

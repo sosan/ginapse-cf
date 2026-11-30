@@ -58,7 +58,7 @@ CREATE TABLE IF NOT EXISTS observations
     deleted_at      Int64          DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),   -- 0 = not deleted
 
     created_at      Int64          CODEC(DoubleDelta, ZSTD(1)),
-    updated_at      Int64          CODEC(DoubleDelta, ZSTD(1)),
+    updated_at      Int64          DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
 
     -- Cognitive / consolidation columns (parity with Postgres schema)
     saliency        Float32        DEFAULT 0.5,
@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS vectors_root
     content_hash String                 DEFAULT '',
     model        String                 DEFAULT '',
     vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64                  DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
@@ -128,7 +128,7 @@ CREATE TABLE IF NOT EXISTS vectors_wing
     content_hash String                 DEFAULT '',
     model        String                 DEFAULT '',
     vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64                  DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
@@ -142,7 +142,7 @@ CREATE TABLE IF NOT EXISTS vectors_room
     content_hash String                 DEFAULT '',
     model        String                 DEFAULT '',
     vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64                  DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS vectors_drawer
     content_hash String                 DEFAULT '',
     model        String                 DEFAULT '',
     vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    updated_at   Int64                  DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
@@ -183,7 +183,7 @@ CREATE TABLE IF NOT EXISTS sessions
     last_activity Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
     beliefs_formed String                DEFAULT '[]',
     episode_id   String                  DEFAULT '',
-    updated_at   Int64                   DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+    updated_at   Int64                   DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1))
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (project, id);
@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS relations
     strength    Float32  DEFAULT 1.0,
     evidence    String   DEFAULT '' CODEC(ZSTD(3)),
     created_at  Int64    CODEC(DoubleDelta, ZSTD(1)),
-    updated_at  Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+    updated_at  Int64    DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     provenance  LowCardinality(String) DEFAULT 'EXTRACTED',
     confidence  Float32  DEFAULT 1.0,
     extractor   String   DEFAULT '',
@@ -280,7 +280,7 @@ CREATE TABLE IF NOT EXISTS beliefs
     contradicted_by String   DEFAULT '[]',  -- JSON array
     pinned          UInt8    DEFAULT 0,
     created_at      Int64    CODEC(DoubleDelta, ZSTD(1)),
-    updated_at      Int64    CODEC(DoubleDelta, ZSTD(1)),
+    updated_at      Int64    DEFAULT toUnixTimestamp64Milli(now64(3)) CODEC(DoubleDelta, ZSTD(1)),
     deleted_at      Int64    DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
 )
 ENGINE = ReplacingMergeTree(updated_at)

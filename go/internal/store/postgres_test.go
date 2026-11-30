@@ -13,6 +13,20 @@ import (
 	"ginapse-go/internal/core"
 )
 
+func TestPGEmptyAsNull(t *testing.T) {
+	if got := pgEmptyAsNull(nil); got != nil {
+		t.Fatalf("pgEmptyAsNull(nil) = %#v, want nil", got)
+	}
+	empty := ""
+	if got := pgEmptyAsNull(&empty); got != nil {
+		t.Fatalf("pgEmptyAsNull(\"\") = %#v, want nil (topic_key '' must become NULL)", got)
+	}
+	k := "k1"
+	if got := pgEmptyAsNull(&k); got != "k1" {
+		t.Fatalf("pgEmptyAsNull(\"k1\") = %#v", got)
+	}
+}
+
 func TestPGPatch(t *testing.T) {
 	query, args, err := pgPatch("observations", "id", "obs-1", map[string]any{
 		"title": "updated", "strength": 0.75, "id": "ignored",

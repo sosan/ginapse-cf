@@ -7,14 +7,13 @@
 --
 -- Run with: clickhouse-client --database ginapse --multiquery < 003_v0.9_ch.sql
 --
--- NOTE: installs from before the view fix may have weak_observations as a
--- MATERIALIZED VIEW; `DROP VIEW` errors on those. If this script fails with
--- "is a materialized view", run first:
+-- CREATE OR REPLACE VIEW is atomic and, on CH >= 26, also replaces an old
+-- MATERIALIZED VIEW of the same name (verified on chDB 26.11; on older
+-- versions DROP VIEW of a MV may error — then run
 --   DROP MATERIALIZED VIEW IF EXISTS weak_observations;
+-- first).
 
-DROP VIEW IF EXISTS weak_observations;
-
-CREATE VIEW weak_observations AS
+CREATE OR REPLACE VIEW weak_observations AS
 SELECT id, project, type, strength, saliency, pinned, access_count, last_accessed, archived_at
 FROM observations FINAL
 WHERE deleted_at = 0 AND archived_at = 0 AND pinned = 0

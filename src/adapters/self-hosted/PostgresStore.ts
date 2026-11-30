@@ -42,7 +42,7 @@ export class PostgresStore implements IStore {
       )
     `, [
       obs.id, obs.title, obs.type, obs.content, obs.verbatim,
-      obs.topic_key, obs.scope, obs.project, obs.room, obs.session_id,
+      obs.topic_key || null, obs.scope, obs.project, obs.room, obs.session_id,
       obs.agent, obs.prompt_context, obs.privacy, obs.content_hash,
       obs.strength, obs.access_count, obs.last_accessed, obs.archived_at,
       obs.saliency, obs.pinned, obs.relation_degree, obs.contradiction_count, obs.project_centrality,
@@ -100,7 +100,8 @@ export class PostgresStore implements IStore {
   }
 
   // ── Full-text search (generated tsvector column) ─
-  // Uses the search_vec column defined in 001_init_pg.sql
+  // Uses the search_vec column defined in 001_init_pg.sql + 008_v0.11_pg.sql
+  // ('ginapse' config: english stemming + unaccent, weighted A/B/C, no type).
 
   async search(query: string, opts: SearchOpts): Promise<SearchResult[]> {
     const { project, limit = 10, includeArchived = false, since } = opts;
@@ -110,7 +111,7 @@ export class PostgresStore implements IStore {
     let p = 1;
 
     params.push(query);
-    conditions.push(`o.search_vec @@ plainto_tsquery('english', $${p++})`);
+    conditions.push(`o.search_vec @@ websearch_to_tsquery('ginapse', $${p++})`);
 
     if (!includeArchived) conditions.push("o.archived_at IS NULL");
     if (project) { params.push(project); conditions.push(`o.project = $${p++}`); }
@@ -119,7 +120,7 @@ export class PostgresStore implements IStore {
     params.push(limit);
     const sql = `
       SELECT o.*,
-             ts_rank(o.search_vec, plainto_tsquery('english', $1)) as _rank
+             ts_rank(o.search_vec, websearch_to_tsquery('ginapse', $1)) as _rank
       FROM observations o
       WHERE ${conditions.join(" AND ")}
       ORDER BY _rank DESC
@@ -306,6 +307,7 @@ export class PostgresStore implements IStore {
   }
 
   async findByTopicKey(topicKey: string, project: string, scope: string): Promise<Observation | null> {
+    if (!topicKey) return null;
     const r = await this.client.query<Observation>(`
       SELECT * FROM observations
       WHERE topic_key = $1 AND project = $2 AND scope = $3 AND deleted_at IS NULL

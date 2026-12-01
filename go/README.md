@@ -198,7 +198,9 @@ TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
   embedder local si no hay TEI.
 - Embedding siempre app-side (patrón outbox): CH no puede llamar a TEI desde
   SQL (no existe `http()` ni `CREATE PROCEDURE`; verificado en 24.10 y 25.8).
-  Ver el bloque embedding_queue en `migrations/other-engines/clickhouse.sql`.
+  Ver el bloque embedding_queue en `migrations/other-engines/clickhouse.sql`;
+  instalaciones legacy con clave vieja: `clickhouse_queue_migrate.sql` una vez
+  con los workers parados.
 
 ## `serve` HTTP (Fase 3)
 

@@ -298,9 +298,31 @@ func TestLiveUpdateDecayPreservesVersion(t *testing.T) {
 	}
 }
 
-// clickhouse.sql: embedding_queue migrates by EXCHANGE TABLES keeping the
-// latest state per (obs_id, level) — pending work must survive (a DROP+CREATE
-// lost 500 pending rows, verified on chDB 26.11).
+// liveApplyFile applies a multi-statement .sql file (comments stripped,
+// split on ';') — the same statements clickhouse-client --multiquery runs.
+func liveApplyFile(t *testing.T, q *Querier, path string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, l := range strings.Split(string(raw), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(l), "--") {
+			lines = append(lines, l)
+		}
+	}
+	for _, stmt := range strings.Split(strings.Join(lines, "\n"), ";") {
+		if stmt = strings.TrimSpace(stmt); stmt != "" {
+			liveExec(t, q, stmt)
+		}
+	}
+}
+
+// clickhouse_queue_migrate.sql (run ONCE with workers stopped) migrates a
+// legacy embedding_queue by copy + EXCHANGE TABLES keeping the latest state
+// per (obs_id, level) — pending work must survive (a DROP+CREATE lost 500
+// pending rows, verified on chDB 26.11).
 func TestLiveEmbeddingQueueMigrationPreservesPending(t *testing.T) {
 	_, q := liveStore(t, 4)
 	ctx := context.Background()
@@ -317,11 +339,8 @@ func TestLiveEmbeddingQueueMigrationPreservesPending(t *testing.T) {
 		t.Fatalf("setup: pending = %v", before[0]["n"])
 	}
 
-	// The 004 sequence.
-	liveExec(t, q, "CREATE TABLE IF NOT EXISTS embedding_queue_v2 (obs_id String, content_hash String, level LowCardinality(String), status LowCardinality(String) DEFAULT 'pending', attempts UInt32 DEFAULT 0, queued_at Int64 CODEC(DoubleDelta, ZSTD(1)), updated_at Int64 DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (obs_id, level)")
-	liveExec(t, q, "INSERT INTO embedding_queue_v2 SELECT obs_id, any(content_hash), level, argMax(status, updated_at), argMax(attempts, updated_at), any(queued_at), argMax(updated_at, updated_at) FROM embedding_queue GROUP BY obs_id, level")
-	liveExec(t, q, "EXCHANGE TABLES embedding_queue AND embedding_queue_v2")
-	liveExec(t, q, "DROP TABLE embedding_queue_v2")
+	// The real one-time migration file from the repo.
+	liveApplyFile(t, q, filepath.Join("..", "..", "..", "migrations", "other-engines", "clickhouse_queue_migrate.sql"))
 
 	// New key: one row per (obs_id, level); pending rows preserved.
 	pending := liveQ(t, q, "SELECT count() AS n FROM embedding_queue FINAL WHERE status = 'pending'", nil)
@@ -336,6 +355,27 @@ func TestLiveEmbeddingQueueMigrationPreservesPending(t *testing.T) {
 	s, _ := ddl[0]["statement"].(string)
 	if !strings.Contains(s, "ORDER BY (obs_id, level)") {
 		t.Fatalf("ORDER BY must be (obs_id, level): %s", s)
+	}
+}
+
+// Guard 0c of clickhouse.sql must abort on a legacy-key embedding_queue (and
+// stay silent once the key is (obs_id, level)).
+func TestLiveGuardAbortsOnLegacyQueueKey(t *testing.T) {
+	_, q := liveStore(t, 4)
+	ctx := context.Background()
+	guard := `SELECT throwIf(count() > 0, 'embedding_queue has the legacy key (status, obs_id, level). Stop the embedding workers, run clickhouse_queue_migrate.sql once, then re-run this file.') FROM system.tables WHERE database = currentDatabase() AND name = 'embedding_queue' AND sorting_key != 'obs_id, level'`
+
+	// No table yet: guard passes.
+	if _, err := q.SelectMaps(ctx, "ginapse", guard, nil); err != nil {
+		t.Fatalf("guard on fresh install must pass: %v", err)
+	}
+	liveExec(t, q, "CREATE TABLE embedding_queue (obs_id String, content_hash String, level LowCardinality(String), status LowCardinality(String) DEFAULT 'pending', attempts UInt32 DEFAULT 0, queued_at Int64 CODEC(DoubleDelta, ZSTD(1)), updated_at Int64 DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (status, obs_id, level)")
+	if _, err := q.SelectMaps(ctx, "ginapse", guard, nil); err == nil {
+		t.Fatal("guard must abort on the legacy key")
+	}
+	liveApplyFile(t, q, filepath.Join("..", "..", "..", "migrations", "other-engines", "clickhouse_queue_migrate.sql"))
+	if _, err := q.SelectMaps(ctx, "ginapse", guard, nil); err != nil {
+		t.Fatalf("guard must pass after the migration: %v", err)
 	}
 }
 

@@ -298,13 +298,13 @@ func TestLiveUpdateDecayPreservesVersion(t *testing.T) {
 	}
 }
 
-// liveApplyFile applies a multi-statement .sql file (comments stripped,
-// split on ';') — the same statements clickhouse-client --multiquery runs.
-func liveApplyFile(t *testing.T, q *Querier, path string) {
-	t.Helper()
+// liveApplyFileErr applies a multi-statement .sql file (comments stripped,
+// split on ';') — the same statements clickhouse-client --multiquery runs —
+// stopping at the first error. SELECTs go through SelectMaps.
+func liveApplyFileErr(q *Querier, path string) error {
 	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		return err
 	}
 	var lines []string
 	for _, l := range strings.Split(string(raw), "\n") {
@@ -313,9 +313,56 @@ func liveApplyFile(t *testing.T, q *Querier, path string) {
 		}
 	}
 	for _, stmt := range strings.Split(strings.Join(lines, "\n"), ";") {
-		if stmt = strings.TrimSpace(stmt); stmt != "" {
-			liveExec(t, q, stmt)
+		if stmt = strings.TrimSpace(stmt); stmt == "" {
+			continue
 		}
+		if strings.HasPrefix(strings.ToUpper(stmt), "SELECT") {
+			if _, err := q.SelectMaps(context.Background(), "ginapse", stmt, nil); err != nil {
+				return err
+			}
+		} else if err := q.Exec(context.Background(), "ginapse", stmt, nil); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func liveApplyFile(t *testing.T, q *Querier, path string) {
+	t.Helper()
+	if err := liveApplyFileErr(q, path); err != nil {
+		t.Fatalf("apply %s: %v", path, err)
+	}
+}
+
+// The real migrations/other-engines/clickhouse.sql must apply clean on a fresh
+// chDB database and be idempotent on re-run (guards included).
+func TestLiveClickHouseSQLFileFreshAndRerun(t *testing.T) {
+	_, q := liveStore(t, 4)
+	path := filepath.Join("..", "..", "..", "migrations", "other-engines", "clickhouse.sql")
+	liveApplyFile(t, q, path)
+	liveApplyFile(t, q, path) // idempotent
+	n := liveQ(t, q, "SELECT count() AS n FROM system.tables WHERE database = 'ginapse'", nil)
+	if toInt64(n[0]["n"]) < 15 {
+		t.Fatalf("tables+views = %v, want >= 15", n[0]["n"])
+	}
+	eng := liveQ(t, q, "SELECT engine FROM system.tables WHERE database='ginapse' AND name='weak_observations'", nil)
+	if eng[0]["engine"] != "View" {
+		t.Fatalf("weak_observations engine = %v, want View", eng[0]["engine"])
+	}
+	// CHECK repair: 'rationale' must be accepted even on a pre-repair table.
+	if err := q.Exec(context.Background(), "ginapse",
+		"INSERT INTO observations (id,title,type,content,project,session_id,content_hash,created_at,updated_at) VALUES ('chk1','t','rationale','c','p','s','h',1,1)", nil); err != nil {
+		t.Fatalf("type='rationale' must be accepted after the file: %v", err)
+	}
+}
+
+// Applying the file over a legacy-key embedding_queue must abort at guard 0c.
+func TestLiveClickHouseSQLFileGuardLegacyQueue(t *testing.T) {
+	_, q := liveStore(t, 4)
+	liveExec(t, q, "CREATE TABLE embedding_queue (obs_id String, content_hash String, level LowCardinality(String), status LowCardinality(String) DEFAULT 'pending', attempts UInt32 DEFAULT 0, queued_at Int64 CODEC(DoubleDelta, ZSTD(1)), updated_at Int64 DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))) ENGINE = ReplacingMergeTree(updated_at) ORDER BY (status, obs_id, level)")
+	err := liveApplyFileErr(q, filepath.Join("..", "..", "..", "migrations", "other-engines", "clickhouse.sql"))
+	if err == nil || !strings.Contains(err.Error(), "legacy key") {
+		t.Fatalf("file must abort on legacy queue key, got: %v", err)
 	}
 }
 

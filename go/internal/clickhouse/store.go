@@ -128,6 +128,7 @@ func (s *Store) EnsureSchema() error {
 			INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0) GRANULARITY 4,
 			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
 			INDEX idx_created  created_at TYPE minmax GRANULARITY 1,
+			INDEX idx_obs_id   id TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -136,7 +137,7 @@ func (s *Store) EnsureSchema() error {
 		ENGINE = ReplacingMergeTree(updated_at)
 		PRIMARY KEY (project, id)
 		ORDER BY (project, id)
-		SETTINGS index_granularity = 8192`,
+		SETTINGS index_granularity = 1024`,
 		`CREATE TABLE IF NOT EXISTS sessions
 		(
 			id           String,
@@ -153,7 +154,8 @@ func (s *Store) EnsureSchema() error {
 			last_activity Int64 DEFAULT 0,
 			beliefs_formed String DEFAULT '[]',
 			episode_id   String DEFAULT '',
-			updated_at   Int64 DEFAULT 0
+			updated_at   Int64 DEFAULT 0,
+			INDEX idx_sess_started started_at TYPE minmax GRANULARITY 1
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
 		ORDER BY (project, id)`,
@@ -266,17 +268,30 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS updated_at Int64 DEFAULT 0",
 		"ALTER TABLE relations ADD COLUMN IF NOT EXISTS updated_at Int64 DEFAULT 0",
 		"ALTER TABLE relations DROP INDEX IF EXISTS idx_source", // prefix of ORDER BY
-		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale')",
-		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_scope CHECK scope IN ('project','personal')",
-		"ALTER TABLE observations ADD CONSTRAINT IF NOT EXISTS chk_privacy CHECK privacy IN ('public','local','session','redacted')",
+		// CHECK repair: DROP+ADD (not ADD IF NOT EXISTS) so an old constraint
+		// missing 'rationale'/'rationale_for' is actually replaced (verified on
+		// chDB 26.11; ADD IF NOT EXISTS alone leaves the stale CHECK in place).
+		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_type",
+		"ALTER TABLE observations ADD CONSTRAINT chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale')",
+		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_scope",
+		"ALTER TABLE observations ADD CONSTRAINT chk_scope CHECK scope IN ('project','personal')",
+		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_privacy",
+		"ALTER TABLE observations ADD CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted')",
+		"ALTER TABLE relations DROP CONSTRAINT IF EXISTS chk_rel_type",
+		"ALTER TABLE relations ADD CONSTRAINT chk_rel_type CHECK type IN ('supersedes','contradicts','extends','related','caused_by','rationale_for')",
+		"ALTER TABLE relations DROP CONSTRAINT IF EXISTS chk_provenance",
+		"ALTER TABLE relations ADD CONSTRAINT chk_provenance CHECK provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS')",
 		// Lookup columns absent from ORDER BY (project, id): without these,
 		// GetByID / FindByHash / FindByTopicKey / Timeline / GetObsByRoom are
-		// full scans on top of a FINAL dedup merge.
+		// full scans on top of a FINAL dedup merge. idx_obs_id serves id-only
+		// lookups (relations stores only ids); id sits after project in the key.
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_created created_at TYPE minmax GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_id id TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_room room TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE sessions ADD INDEX IF NOT EXISTS idx_sess_started started_at TYPE minmax GRANULARITY 1",
 		`CREATE TABLE IF NOT EXISTS beliefs
 		(
 			id              String,

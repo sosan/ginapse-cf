@@ -24,7 +24,8 @@
 --                  that is not updated_at, legacy embedding_queue key, old
 --                  MATERIALIZED VIEW weak_observations on CH < 26).
 --   1. Tables    : CREATE IF NOT EXISTS (fresh install).
---   2. Catch-up  : ADD COLUMN IF NOT EXISTS for columns added after v0.1.
+--   2. Catch-up  : ADD COLUMN/INDEX IF NOT EXISTS + CHECK repair (DROP+ADD)
+--                  for deployments created by an older version.
 --   3. Version   : force DEFAULT 0 on updated_at (undoes an old DEFAULT now()).
 --   4. Views.
 --
@@ -56,11 +57,20 @@
 -- ── 0. Guards ─────────────────────────────────────────────────────
 -- Each guard throws only if an offending table EXISTS. On a fresh install
 -- system.tables has no rows for them, so nothing happens.
+--
+-- NOTE: throwIf() requires a CONSTANT message (Code 44 otherwise, verified on
+-- chDB 26.11 — it fails at analysis time even with zero offenders). Guards
+-- 0a/0b build a dynamic message, so they use the if()+toUInt8(concat(...))
+-- pattern instead: returns 0 when clean, and when offenders exist toUInt8
+-- fails (Code 6) printing the offending names in the error. 0c/0d have
+-- constant messages and keep throwIf.
 
 -- 0a. Engine + version column: the version column cannot be altered in place.
-SELECT throwIf(count() > 0,
-  concat('Tables not ReplacingMergeTree(updated_at): ', arrayStringConcat(groupArray(name), ', '),
-         '. Rebuild them (CREATE new, INSERT SELECT FINAL, EXCHANGE TABLES) before applying this schema.'))
+SELECT if(count() > 0,
+  toUInt8(concat('GUARD 0a - tables not ReplacingMergeTree(updated_at): ',
+                 arrayStringConcat(groupArray(name), ', '),
+                 '. Rebuild them (CREATE new, INSERT SELECT FINAL, EXCHANGE TABLES) before applying this schema.')),
+  0)
 FROM system.tables
 WHERE database = currentDatabase()
   AND name IN ('observations', 'sessions', 'relations', 'beliefs',
@@ -70,9 +80,11 @@ WHERE database = currentDatabase()
 -- sync_manifest is intentionally ReplacingMergeTree(last_sync_at): excluded.
 
 -- 0b. ORDER BY keys that CREATE IF NOT EXISTS cannot fix.
-SELECT throwIf(count() > 0,
-  concat('Wrong ORDER BY: ', arrayStringConcat(groupArray(concat(name, ' -> ', sorting_key)), ', '),
-         '. Expected: observations/sessions/beliefs (project, id), relations (source_id, target_id, type), vectors_* (obs_id). Rebuild before applying.'))
+SELECT if(count() > 0,
+  toUInt8(concat('GUARD 0b - wrong ORDER BY: ',
+                 arrayStringConcat(groupArray(concat(name, ' -> ', sorting_key)), ', '),
+                 '. Expected: observations/sessions/beliefs (project, id), relations (source_id, target_id, type), vectors_* (obs_id). Rebuild before applying.')),
+  0)
 FROM system.tables
 WHERE database = currentDatabase()
   AND ((name IN ('observations', 'sessions', 'beliefs') AND sorting_key != 'project, id')
@@ -147,7 +159,12 @@ CREATE TABLE IF NOT EXISTS observations
     INDEX idx_title_ngram title     TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
 
     -- ── Lookup skip indexes (columns NOT in ORDER BY) ──────────────
+    -- idx_obs_id: relations stores only ids, so id-only lookups are a real
+    -- path (measured on chDB 26.11: without it a point read scans ~150k rows;
+    -- with it ~5k). id is in ORDER BY but AFTER project, so it cannot prune
+    -- an id-only predicate.
     INDEX idx_created  created_at  TYPE minmax GRANULARITY 1,
+    INDEX idx_obs_id   id          TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX idx_obs_session session_id   TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX idx_obs_hash  content_hash   TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX idx_obs_topic topic_key      TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -156,7 +173,13 @@ CREATE TABLE IF NOT EXISTS observations
 ENGINE = ReplacingMergeTree(updated_at)
 PRIMARY KEY (project, id)
 ORDER BY (project, id)
-SETTINGS index_granularity = 8192;
+-- index_granularity 1024, not 8192: with ~1.5KB content rows a granule of 8192
+-- is ~12MB, so one point read pulled ~9.9MB (measured, 150k rows, chDB 26.11);
+-- at 1024 it pulls ~0.8MB, at 256 ~0.46MB. 1024 keeps index memory sane.
+-- NOTE: the created_at minmax index assumes time-ordered ids (UUIDv7/ULID).
+-- With random UUIDv4 every granule spans the whole time range; the lower
+-- granularity bounds the damage, and UUIDv7 would fix it properly.
+SETTINGS index_granularity = 1024;
 
 -- Vectors: one table per palace level. ReplacingMergeTree so re-embedding an
 -- observation replaces its row instead of accumulating duplicates. Reads must
@@ -188,47 +211,10 @@ ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY obs_id
 SETTINGS index_granularity = 512;
 
-CREATE TABLE IF NOT EXISTS vectors_wing
-(
-    obs_id       String,
-    project      LowCardinality(String) DEFAULT '',
-    content_hash String                 DEFAULT '',
-    model        String                 DEFAULT '',
-    vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
-    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
-)
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY obs_id
-SETTINGS index_granularity = 512;
-
-CREATE TABLE IF NOT EXISTS vectors_room
-(
-    obs_id       String,
-    project      LowCardinality(String) DEFAULT '',
-    content_hash String                 DEFAULT '',
-    model        String                 DEFAULT '',
-    vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
-    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
-)
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY obs_id
-SETTINGS index_granularity = 512;
-
-CREATE TABLE IF NOT EXISTS vectors_drawer
-(
-    obs_id       String,
-    project      LowCardinality(String) DEFAULT '',
-    content_hash String                 DEFAULT '',
-    model        String                 DEFAULT '',
-    vector       Array(Float32),
-    updated_at   Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
-    INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
-)
-ENGINE = ReplacingMergeTree(updated_at)
-ORDER BY obs_id
-SETTINGS index_granularity = 512;
+-- The four levels are structurally identical: clone the root table.
+CREATE TABLE IF NOT EXISTS vectors_wing   AS vectors_root;
+CREATE TABLE IF NOT EXISTS vectors_room   AS vectors_root;
+CREATE TABLE IF NOT EXISTS vectors_drawer AS vectors_root;
 
 -- Sessions: ReplacingMergeTree version is updated_at (NOT started_at, which
 -- never changes — otherwise last-insert wins arbitrarily).
@@ -249,7 +235,11 @@ CREATE TABLE IF NOT EXISTS sessions
     last_activity Int64                  DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
     beliefs_formed String                DEFAULT '[]',
     episode_id   String                  DEFAULT '',
-    updated_at   Int64                   DEFAULT 0 CODEC(DoubleDelta, ZSTD(1))
+    updated_at   Int64                   DEFAULT 0 CODEC(DoubleDelta, ZSTD(1)),
+
+    -- Per-project timeline by started_at (PG has idx_sessions_project_time;
+    -- ORDER BY (project, id) prunes by project but not by time).
+    INDEX idx_sess_started started_at TYPE minmax GRANULARITY 1
 )
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (project, id);
@@ -381,9 +371,25 @@ CREATE TABLE IF NOT EXISTS embedding_queue
 ENGINE = ReplacingMergeTree(updated_at)
 ORDER BY (obs_id, level);
 
--- ── 2. Catch-up: columns added after v0.1 ─────────────────────────
+-- ── 2. Catch-up: columns + CHECKs added after v0.1 ────────────────
 -- No-ops on a fresh install. They only matter for deployments whose tables
 -- already have the right keys (section 0) but were created by an older version.
+--
+-- CHECK repair: unlike Postgres, a CREATE TABLE constraint is NOT replaced by
+-- a later file — an old install without 'rationale'/'rationale_for' would
+-- reject them forever (reproduced on chDB 26.11). DROP + ADD is idempotent
+-- (verified: re-running accepts 'rationale_for' both times).
+
+ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_type;
+ALTER TABLE observations ADD CONSTRAINT chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale');
+ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_scope;
+ALTER TABLE observations ADD CONSTRAINT chk_scope CHECK scope IN ('project','personal');
+ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_privacy;
+ALTER TABLE observations ADD CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted');
+ALTER TABLE relations DROP CONSTRAINT IF EXISTS chk_rel_type;
+ALTER TABLE relations ADD CONSTRAINT chk_rel_type CHECK type IN ('supersedes','contradicts','extends','related','caused_by','rationale_for');
+ALTER TABLE relations DROP CONSTRAINT IF EXISTS chk_provenance;
+ALTER TABLE relations ADD CONSTRAINT chk_provenance CHECK provenance IN ('USER','EXTRACTED','INFERRED','AMBIGUOUS');
 
 ALTER TABLE observations ADD COLUMN IF NOT EXISTS saliency Float32 DEFAULT 0.5;
 ALTER TABLE observations ADD COLUMN IF NOT EXISTS pinned UInt8 DEFAULT 0;
@@ -414,6 +420,10 @@ ALTER TABLE vectors_room   ADD COLUMN IF NOT EXISTS model String DEFAULT '';
 ALTER TABLE vectors_drawer ADD COLUMN IF NOT EXISTS project LowCardinality(String) DEFAULT '';
 ALTER TABLE vectors_drawer ADD COLUMN IF NOT EXISTS content_hash String DEFAULT '';
 ALTER TABLE vectors_drawer ADD COLUMN IF NOT EXISTS model String DEFAULT '';
+
+-- Skip indexes added after v0.1 (no-ops when the CREATE TABLE already has them).
+ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_id id TYPE bloom_filter(0.01) GRANULARITY 1;
+ALTER TABLE sessions ADD INDEX IF NOT EXISTS idx_sess_started started_at TYPE minmax GRANULARITY 1;
 
 -- ── 3. Version column default ─────────────────────────────────────
 -- Metadata-only. Undoes a DEFAULT now() that an earlier migration applied.

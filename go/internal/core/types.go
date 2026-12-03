@@ -192,6 +192,7 @@ type PreferencePattern struct {
 
 type CompactResult struct {
 	ID              string          `json:"id"`
+	URI             string          `json:"uri"` // ginapse://obs/<id> — v0.7
 	Title           string          `json:"title"`
 	Type            ObsType         `json:"type"`
 	TopicKey        *string         `json:"topic_key"`
@@ -280,6 +281,50 @@ type MemSearchInput struct {
 	Scope         string
 	ExpandEpisode bool
 	Detail        string
+	Room          *string // v0.7 — room-scoped post-filter
+}
+
+// v0.7 — ginapse:// navigation (OpenViking-inspired)
+
+type RoomSummary struct {
+	Room             string `json:"room"`
+	URI              string `json:"uri"`
+	Abstract         string `json:"abstract"` // L0
+	ObservationCount int64  `json:"observation_count"`
+}
+
+type RoomListResult struct {
+	Project       string        `json:"project"`
+	URI           string        `json:"uri"`
+	RoomCount     int64         `json:"room_count"`
+	UnroomedCount int64         `json:"unroomed_count"`
+	Rooms         []RoomSummary `json:"rooms"`
+}
+
+type RoomOverviewResult struct {
+	Project          string          `json:"project"`
+	Room             string          `json:"room"`
+	URI              string          `json:"uri"`
+	Found            bool            `json:"found"`
+	Abstract         string          `json:"abstract"`
+	Overview         string          `json:"overview"`
+	ObservationCount int64           `json:"observation_count"`
+	Observations     []CompactResult `json:"observations"`
+}
+
+type PlannedRound struct {
+	Scope    string  `json:"scope"` // "room" | "project" | "all"
+	Room     *string `json:"room"`
+	Count    int64   `json:"count"`
+	TopScore float64 `json:"top_score"`
+}
+
+type SearchPlannedResult struct {
+	Query        string          `json:"query"`
+	Project      *string         `json:"project"`
+	ResolvedRoom *string         `json:"resolved_room"`
+	Rounds       []PlannedRound  `json:"rounds"`
+	Results      []CompactResult `json:"results"`
 }
 
 type MemUpdateInput struct {

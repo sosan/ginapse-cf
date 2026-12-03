@@ -135,4 +135,27 @@ export const CASES: ParityCase[] = [
   { name: "context_after_merge", tool: "mem_context", args: {
       project: "side-project-x-main", limit: 5, detail: "L2" }, quietMs: QUIET_MS },
   { name: "stats_after_merge", tool: "mem_stats", args: {}, quietMs: QUIET_MS },
+
+  // ── v0.7 — ginapse:// URIs + OpenViking-inspired navigation ────
+  { name: "resolve_uri_obs", tool: "mem_resolve_uri",
+    args: { uri: "ginapse://obs/obs-gin-001" }, quietMs: QUIET_MS },
+  { name: "resolve_uri_obs_missing", tool: "mem_resolve_uri",
+    args: { uri: "ginapse://obs/obs-gin-999" }, quietMs: QUIET_MS },
+  { name: "resolve_uri_session", tool: "mem_resolve_uri",
+    args: { uri: "ginapse://session/sess-gin-001" }, quietMs: QUIET_MS },
+  { name: "resolve_uri_project", tool: "mem_resolve_uri",
+    args: { uri: "ginapse://project/ginapse-cf" }, quietMs: QUIET_MS },
+  { name: "resolve_uri_room", tool: "mem_resolve_uri",
+    args: { uri: "ginapse://project/ginapse-cf/room/architecture" }, quietMs: QUIET_MS },
+  { name: "resolve_uri_invalid", tool: "mem_resolve_uri",
+    args: { uri: "http://nope" }, quietMs: QUIET_MS },
+  { name: "room_overview_list", tool: "mem_room_overview",
+    args: { project: "ginapse-cf", detail: "L1" }, quietMs: QUIET_MS },
+  { name: "room_overview_room", tool: "mem_room_overview",
+    args: { project: "ginapse-cf", room: "architecture", detail: "L1" }, quietMs: QUIET_MS },
+  { name: "search_planned", tool: "mem_search_planned", args: {
+      query: "architecture auth token", project: "ginapse-cf",
+      limit: 5, scope: "all", detail: "L1" }, quietMs: QUIET_MS },
+  { name: "session_export", tool: "mem_session_export",
+    args: { session_id: "sess-gin-001" }, quietMs: QUIET_MS },
 ];

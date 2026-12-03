@@ -136,6 +136,7 @@ func buildSchemas() map[string]schema {
 			defE("scope", []string{"project", "personal", "all"}, "all"),
 			defB("expand_episode", true),
 			defE("detail", []string{"L0", "L1", "L2"}, "L1"),
+			opt("room", kindString), // v0.7
 		}},
 		"mem_get_observation": {fields: []fieldSpec{
 			spec("id", kindString),
@@ -248,6 +249,27 @@ func buildSchemas() map[string]schema {
 		}},
 		"mem_relations": {fields: []fieldSpec{
 			spec("id", kindString),
+		}},
+		// v0.7 — ginapse:// URIs + OpenViking-inspired navigation
+		"mem_resolve_uri": {fields: []fieldSpec{
+			spec("uri", kindString),
+		}},
+		"mem_room_overview": {fields: []fieldSpec{
+			spec("project", kindString),
+			opt("room", kindString),
+			defE("detail", []string{"L0", "L1", "L2"}, "L1"),
+		}},
+		"mem_search_planned": {fields: []fieldSpec{
+			spec("query", kindString),
+			opt("project", kindString),
+			optA("types", obsTypes),
+			defI("limit", 10),
+			defE("scope", []string{"project", "personal", "all"}, "all"),
+			defE("detail", []string{"L0", "L1", "L2"}, "L1"),
+			opt("room", kindString),
+		}},
+		"mem_session_export": {fields: []fieldSpec{
+			spec("session_id", kindString),
 		}},
 	}
 }
@@ -479,6 +501,7 @@ var ToolRegistryOrder = []string{
 	"mem_compare", "mem_related", "mem_graph_expand", "mem_capture_passive",
 	"mem_current_project", "mem_stats", "mem_doctor", "mem_save_prompt",
 	"mem_merge_projects",
+	"mem_resolve_uri", "mem_room_overview", "mem_search_planned", "mem_session_export",
 }
 
 var ToolDescriptions = map[string]string{
@@ -511,6 +534,10 @@ var ToolDescriptions = map[string]string{
 	"mem_doctor":            "Run read-only diagnostics — project detection health, store health, decay status, embedder phase.",
 	"mem_save_prompt":       "Save a user prompt for future context. Feed this before mem_save so the observation can capture the prompt that triggered the work.",
 	"mem_merge_projects":    "Admin: merge project name variants into a canonical name. Useful when agents used different names for the same project.",
+	"mem_resolve_uri":       "v0.7: Resolve a ginapse:// URI (obs/session/project/room/stats/health) to its entity. Stable addressing for everything the agent saved.",
+	"mem_room_overview":     "v0.7: Room-level L0 abstract / L1 overview for a project (OpenViking directory summaries). Omit room to list all rooms; pass room for its overview + observations with URIs.",
+	"mem_search_planned":    "v0.7: Planned search (OpenViking 'search' vs 'find'): resolves the room from the query, searches room-scoped first, escalates to project-wide if too few hits. Returns the rounds it ran.",
+	"mem_session_export":    "v0.7: Export a session as an inspectable Markdown document (OpenViking 'sessions become files'), addressed by ginapse://session/<id>.",
 }
 
 // buildInputSchema — minimal zodToJsonSchema equivalent (objects with

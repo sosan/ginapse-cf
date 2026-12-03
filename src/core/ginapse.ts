@@ -17,7 +17,7 @@ import type { IWorkingMemory } from "./working-memory";
 import { DECAY_PROFILES } from "./types";
 import { hybridV4 } from "./hybrid/index";
 import { stripPrivate } from "./privacy";
-import { hashObservation, buildRoom, buildExcerpt, generateId } from "./utils";
+import { hashObservation, buildRoom, buildExcerpt, generateId, obsURI, sessionURI, projectURI, roomURI } from "./utils";
 import { ConsolidationPipeline } from "./consolidation";
 import { EpisodeReconstructor } from "./episode";
 import { GraphRetriever } from "./graph-retrieval";
@@ -400,14 +400,17 @@ export class GinapseCore {
       }
     });
 
-    const compact = results.map(r => this._formatCompact(r.obs, input.detail ?? "L1", {
+    // v0.7: room-scoped post-filter (OpenViking directory-scoped search)
+    const roomFiltered = input.room ? results.filter(r => r.obs.room === input.room) : results;
+
+    const compact = roomFiltered.map(r => this._formatCompact(r.obs, input.detail ?? "L1", {
       score: r.score,
       relation_context: r.relation_context,
     }));
 
     // v0.3: expand to Episode if requested
-    if (input.expand_episode === true && results.length > 0) {
-      return this._reconstructor.reconstruct(results[0].obs);
+    if (input.expand_episode === true && roomFiltered.length > 0) {
+      return this._reconstructor.reconstruct(roomFiltered[0].obs);
     }
 
     return compact;
@@ -416,7 +419,7 @@ export class GinapseCore {
   // v0.3 episodic retrieval (flat results, bypasses episode reconstruction)
   async mem_searchFlat(input: MemSearchInput): Promise<CompactResult[]> {
     const queryEmbedding = await this.embedder.embedQuery(input.query, { level: "drawer" });
-    const results = await hybridV4({
+    let results = await hybridV4({
       query: input.query,
       queryEmbedding,
       project: input.project,
@@ -424,6 +427,8 @@ export class GinapseCore {
       vectors: this.vectors,
       limit: input.limit ?? 10,
     });
+    // v0.7: room-scoped post-filter
+    if (input.room) results = results.filter(r => r.obs.room === input.room);
     return results.map(r => this._formatCompact(r.obs, input.detail ?? "L1", { score: r.score }));
   }
 
@@ -573,6 +578,227 @@ export class GinapseCore {
     return observations.map(o => this._formatCompact(o, detail, { score: o.strength }));
   }
 
+  // ────────────────────────────────────────────
+  // v0.7 — ginapse:// URI scheme + OpenViking-inspired navigation
+  // (URI addressing, room-level L0/L1, scope resolution, planned search,
+  //  session export)
+  // ────────────────────────────────────────────
+
+  // mem_resolve_uri — resolve a ginapse:// URI to its entity
+  async mem_resolve_uri(uri: string): Promise<Record<string, unknown>> {
+    if (uri === "ginapse://stats") {
+      return { uri, kind: "stats", stats: await this.mem_stats() };
+    }
+    if (uri === "ginapse://health") {
+      const stats = await this.mem_stats();
+      return {
+        uri, kind: "health",
+        health: { status: "ok", observations: stats.total_observations, embedder: stats.embedder, ts: Date.now() },
+      };
+    }
+
+    const m = /^ginapse:\/\/([^/]+)(?:\/(.*))?$/.exec(uri);
+    if (!m) throw new Error(`Invalid URI: ${uri}`);
+    const kind = m[1];
+    const rest = m[2] ?? "";
+
+    if (kind === "obs") {
+      const observation = await this.mem_get_observation(rest);
+      return { uri, kind: "observation", found: observation !== null, observation };
+    }
+
+    if (kind === "session") {
+      const session = await this.store.getSession(rest);
+      if (!session) return { uri, kind: "session", found: false, session: null, observations: [] };
+      const obs = await this.store.timeline(session.id);
+      return {
+        uri, kind: "session", found: true, session,
+        observations: obs.map(o => this._formatCompact(o, "L2", { score: o.strength })),
+      };
+    }
+
+    if (kind === "project") {
+      const parts = rest.split("/");
+      if (parts.length >= 3 && parts[1] === "room") {
+        const overview = await this.mem_room_overview({ project: parts[0], room: parts.slice(2).join("/"), detail: "L1" });
+        return { ...overview, uri, kind: "room" };
+      }
+      if (parts.length !== 1 || !parts[0]) throw new Error(`Invalid URI: ${uri}`);
+      const all = await this.store.getAll({ project: rest, limit: 1000 });
+      const rooms = [...new Set(all.map(o => o.room).filter((r): r is string => !!r))].sort();
+      return {
+        uri, kind: "project", project: rest,
+        observation_count: all.length,
+        room_count: rooms.length,
+        unroomed_count: all.filter(o => !o.room).length,
+        rooms,
+      };
+    }
+
+    throw new Error(`Invalid URI: ${uri}`);
+  }
+
+  // mem_room_overview — room-level L0 (abstract) / L1 (overview), OpenViking-style.
+  // Extractive and deterministic: no LLM call. abstract = one-liner from the
+  // latest observation; overview = top-5 by saliency with URIs.
+  async mem_room_overview(input: { project: string; room?: string; detail?: ObservationDetail }): Promise<RoomListResult | RoomOverviewResult> {
+    const all = await this.store.getAll({ project: input.project, limit: 1000 });
+
+    if (!input.room) {
+      const byRoom = new Map<string, Observation[]>();
+      let unroomed = 0;
+      for (const o of all) {
+        if (!o.room) { unroomed++; continue; }
+        const arr = byRoom.get(o.room) ?? [];
+        arr.push(o);
+        byRoom.set(o.room, arr);
+      }
+      const rooms: RoomSummary[] = [...byRoom.keys()].sort().map(room => {
+        const obs = byRoom.get(room)!;
+        const { abstract } = this._roomAbstract(room, obs);
+        return { room, uri: roomURI(input.project, room), abstract, observation_count: obs.length };
+      });
+      return {
+        project: input.project,
+        uri: projectURI(input.project),
+        room_count: rooms.length,
+        unroomed_count: unroomed,
+        rooms,
+      };
+    }
+
+    const roomObs = all.filter(o => o.room === input.room)
+      .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1));
+    const { abstract, overview } = this._roomAbstract(input.room, roomObs);
+    return {
+      project: input.project,
+      room: input.room,
+      uri: roomURI(input.project, input.room),
+      found: roomObs.length > 0,
+      abstract,
+      overview,
+      observation_count: roomObs.length,
+      observations: roomObs.map(o => this._formatCompact(o, input.detail ?? "L1", { score: o.strength })),
+    };
+  }
+
+  private _roomAbstract(room: string, obs: Observation[]): { abstract: string; overview: string } {
+    if (obs.length === 0) return { abstract: `${room}: empty`, overview: "" };
+    const latest = obs.reduce((a, b) => (b.created_at > a.created_at || (b.created_at === a.created_at && b.id > a.id) ? b : a));
+    const abstract = `${room}: ${obs.length} observation${obs.length === 1 ? "" : "s"}; latest: ${latest.title}`;
+    const top = [...obs].sort((a, b) => b.saliency - a.saliency || (a.id < b.id ? -1 : 1)).slice(0, 5);
+    const overview = top.map(o => `- ${o.title} (${o.type}) ${obsURI(o.id)}`).join("\n");
+    return { abstract, overview };
+  }
+
+  // resolveRoomForQuery — TrieHI-light: match query tokens against room names
+  // before vector ranking. Deterministic: max token-overlap, ties → room asc.
+  async resolveRoomForQuery(query: string, project: string): Promise<string | null> {
+    const all = await this.store.getAll({ project, limit: 1000 });
+    const rooms = [...new Set(all.map(o => o.room).filter((r): r is string => !!r))].sort();
+    if (rooms.length === 0) return null;
+    const qTokens = query.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    let best: string | null = null;
+    let bestScore = 0;
+    for (const room of rooms) {
+      const rTokens = room.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+      let score = 0;
+      for (const t of qTokens) {
+        if (rTokens.some(rt => rt === t || rt.includes(t) || t.includes(rt))) score++;
+      }
+      if (score > bestScore) { bestScore = score; best = room; }
+    }
+    return bestScore > 0 ? best : null;
+  }
+
+  // mem_search_planned — OpenViking `search` (planned) vs `find` (direct):
+  // round 1 scoped to the resolved room, escalates to project-wide when the
+  // scoped round returns too few results.
+  async mem_search_planned(input: MemSearchInput): Promise<SearchPlannedResult> {
+    const limit = input.limit ?? 10;
+    let resolvedRoom = input.room ?? null;
+    if (!resolvedRoom && input.project) {
+      resolvedRoom = await this.resolveRoomForQuery(input.query, input.project);
+    }
+
+    const rounds: PlannedRound[] = [];
+    const results: CompactResult[] = [];
+    const seen = new Set<string>();
+
+    const runRound = async (room: string | null, scope: string) => {
+      const flat = await this.mem_searchFlat({ ...input, limit, expand_episode: false, room: room ?? undefined });
+      rounds.push({ scope, room, count: flat.length, top_score: flat.length > 0 ? flat[0].score : 0 });
+      for (const r of flat) {
+        if (!seen.has(r.id)) { seen.add(r.id); results.push(r); }
+      }
+    };
+
+    if (resolvedRoom) {
+      await runRound(resolvedRoom, "room");
+    }
+    if (results.length < Math.min(3, limit)) {
+      await runRound(null, input.project ? "project" : "all");
+    }
+
+    const finalResults = results.slice(0, limit);
+
+    // Reinforce + log like mem_search (async)
+    this.scheduler.schedule(async () => {
+      await Promise.all(finalResults.map(r => this.store.reinforce(r.id)));
+      if (input.project) {
+        const types = [...new Set(finalResults.map(r => r.type))];
+        await this.store.logSearch(input.query, input.project, types);
+      }
+    });
+
+    return {
+      query: input.query,
+      project: input.project ?? null,
+      resolved_room: resolvedRoom,
+      rounds,
+      results: finalResults,
+    };
+  }
+
+  // mem_session_export — session as an inspectable Markdown document
+  // (OpenViking "sessions become files you can read"), addressed by
+  // ginapse://session/<id>.
+  async mem_session_export(sessionId: string): Promise<string> {
+    const session = await this.store.getSession(sessionId);
+    if (!session) throw new Error(`Session ${sessionId} not found`);
+    const obs = await this.store.timeline(sessionId);
+    const iso = (ts: number) => new Date(ts).toISOString();
+
+    const lines: string[] = [
+      `# Session ${session.id}`,
+      "",
+      `- URI: ${sessionURI(session.id)}`,
+      `- Project: ${session.project}`,
+      `- Agent: ${session.agent ?? "—"}`,
+      `- Started: ${iso(session.started_at)}`,
+      `- Ended: ${session.ended_at ? iso(session.ended_at) : "—"}`,
+    ];
+    if (session.goal) lines.push(`- Goal: ${session.goal}`);
+    if (session.summary) lines.push(`- Summary: ${session.summary}`);
+    if (session.discoveries) lines.push(`- Discoveries: ${session.discoveries}`);
+    if (session.accomplished) lines.push(`- Accomplished: ${session.accomplished}`);
+    if (session.next_steps) lines.push(`- Next steps: ${session.next_steps}`);
+    if (session.files) lines.push(`- Files: ${session.files}`);
+    lines.push("", `## Observations (${obs.length})`, "");
+    for (const o of obs) {
+      lines.push(
+        `### ${o.title} (${o.type})`,
+        `- URI: ${obsURI(o.id)}`,
+        `- Created: ${iso(o.created_at)}`,
+        `- Room: ${o.room ?? "—"}`,
+        "",
+        o.content,
+        "",
+      );
+    }
+    return lines.join("\n");
+  }
+
   private _formatCompact(
     obs: Observation,
     detail: ObservationDetail,
@@ -580,6 +806,7 @@ export class GinapseCore {
   ): CompactResult {
     const base: CompactResult = {
       id: obs.id,
+      uri: obsURI(obs.id),
       title: obs.title,
       type: obs.type,
       topic_key: obs.topic_key,
@@ -1280,6 +1507,7 @@ const TOPIC_FAMILIES: Partial<Record<ObsType, string>> = {
 
 export interface CompactResult {
   id: string;
+  uri: string; // ginapse://obs/<id> — v0.7 stable addressing
   title: string;
   type: ObsType;
   topic_key: string | null;
@@ -1298,6 +1526,48 @@ export interface CompactResult {
 export interface SessionStartResult {
   session_id: string;
   previous_context: CompactResult[];
+}
+
+// v0.7 — ginapse:// navigation (OpenViking-inspired)
+export interface RoomSummary {
+  room: string;
+  uri: string;
+  abstract: string;        // L0 — one-liner for relevance checks
+  observation_count: number;
+}
+
+export interface RoomListResult {
+  project: string;
+  uri: string;
+  room_count: number;
+  unroomed_count: number;
+  rooms: RoomSummary[];
+}
+
+export interface RoomOverviewResult {
+  project: string;
+  room: string;
+  uri: string;
+  found: boolean;
+  abstract: string;        // L0
+  overview: string;        // L1 — top observations with URIs
+  observation_count: number;
+  observations: CompactResult[];
+}
+
+export interface PlannedRound {
+  scope: string;           // "room" | "project" | "all"
+  room: string | null;
+  count: number;
+  top_score: number;
+}
+
+export interface SearchPlannedResult {
+  query: string;
+  project: string | null;
+  resolved_room: string | null;
+  rounds: PlannedRound[];
+  results: CompactResult[];
 }
 
 export interface SessionSummaryInput {

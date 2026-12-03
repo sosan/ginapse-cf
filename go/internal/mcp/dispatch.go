@@ -48,6 +48,7 @@ func Dispatch(c *core.GinapseCore, name string, a map[string]any) (any, error) {
 			Scope:         str(a, "scope"),
 			ExpandEpisode: boolean(a, "expand_episode", true),
 			Detail:        str(a, "detail"),
+			Room:          strPtr(a, "room"), // v0.7
 		})
 
 	case "mem_get_observation":
@@ -149,6 +150,28 @@ func Dispatch(c *core.GinapseCore, name string, a map[string]any) (any, error) {
 	case "mem_merge_projects":
 		variants, _ := a["variants"].([]string)
 		return c.MemMergeProjects(variants, str(a, "canonical"))
+
+	// ── v0.7 — ginapse:// URIs + OpenViking-inspired navigation ──
+	case "mem_resolve_uri":
+		return c.MemResolveURI(str(a, "uri"))
+
+	case "mem_room_overview":
+		return c.MemRoomOverview(str(a, "project"), strPtr(a, "room"), str(a, "detail"))
+
+	case "mem_search_planned":
+		return c.MemSearchPlanned(core.MemSearchInput{
+			Query:         str(a, "query"),
+			Project:       strPtr(a, "project"),
+			Types:         strs(a, "types"),
+			Limit:         int64(fnum(a, "limit", 10)),
+			Scope:         str(a, "scope"),
+			ExpandEpisode: false, // planned search is always flat
+			Detail:        str(a, "detail"),
+			Room:          strPtr(a, "room"),
+		})
+
+	case "mem_session_export":
+		return c.MemSessionExport(str(a, "session_id"))
 
 	// ── v0.3 — Episodic memory ───────────────
 	case "mem_beliefs":

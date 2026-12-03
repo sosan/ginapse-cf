@@ -353,6 +353,8 @@ export interface MemSearchInput {
   expand_episode?: boolean;  // v0.3: returns Episode instead of flat CompactResult[]
   // v0.6 — Progressive loading
   detail?:        ObservationDetail;
+  // v0.7 — Room-scoped search (OpenViking directory-scoped retrieval)
+  room?:          string;
 }
 
 export interface MemGetObservationInput {

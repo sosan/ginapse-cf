@@ -49,6 +49,26 @@ export function buildRoom(topicKey?: string | null): string | null {
 }
 
 // ─────────────────────────────────────────────
+// ginapse:// URI scheme — stable addressing for memory entities
+// (OpenViking-inspired). Segments are raw (must not contain "/").
+//   ginapse://obs/<id>
+//   ginapse://session/<id>
+//   ginapse://project/<project>
+//   ginapse://project/<project>/room/<room>
+//   ginapse://stats | ginapse://health
+// ─────────────────────────────────────────────
+
+export function obsURI(id: string): string { return `ginapse://obs/${id}`; }
+
+export function sessionURI(id: string): string { return `ginapse://session/${id}`; }
+
+export function projectURI(project: string): string { return `ginapse://project/${project}`; }
+
+export function roomURI(project: string, room: string): string {
+  return `ginapse://project/${project}/room/${room}`;
+}
+
+// ─────────────────────────────────────────────
 // Excerpt for compact search results
 // ─────────────────────────────────────────────
 

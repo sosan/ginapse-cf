@@ -24,6 +24,7 @@
     "sync:pull": "tsx src/sync/cli.ts pull",
     "sync:status": "tsx src/sync/cli.ts status",
     "parity": "tsx tests/parity/run-parity.ts",
+    "eval:recall": "tsx tests/eval/recall.ts",
     "eval": "tsx src/entrypoints/local.ts eval",
     "test": "vitest run",
     "test:watch": "vitest",

@@ -56,6 +56,7 @@ export const MemSearchSchema = z.object({
   scope:   z.enum(["project", "personal", "all"]).default("all"),
   expand_episode: z.boolean().default(true).describe("v0.3: reconstruct coherent episode from results (default: true)"),
   detail: ObservationDetailSchema.default("L1").describe("v0.6 detail level: L0 full content, L1 excerpt, L2 title/type/topic only"),
+  room:    z.string().optional().describe("v0.7: restrict results to one room (topic family), e.g. 'architecture' — directory-scoped search"),
 });
 
 export const MemGetSchema = z.object({
@@ -196,6 +197,31 @@ export const MemRelationsSchema = z.object({
   id: z.string().min(1).describe("Observation ID — list its relations"),
 });
 
+// v0.7 — ginapse:// URI scheme + OpenViking-inspired navigation
+export const MemResolveURISchema = z.object({
+  uri: z.string().min(1).describe("ginapse:// URI: ginapse://obs/<id>, ginapse://session/<id>, ginapse://project/<p>, ginapse://project/<p>/room/<room>, ginapse://stats, ginapse://health"),
+});
+
+export const MemRoomOverviewSchema = z.object({
+  project: z.string().min(1).describe("Project name"),
+  room:    z.string().optional().describe("Room (topic family) to summarize. Omit to list all rooms with L0 abstracts."),
+  detail:  ObservationDetailSchema.default("L1").describe("Detail level for the room's observations"),
+});
+
+export const MemSearchPlannedSchema = z.object({
+  query:   z.string().min(1).describe("Search query"),
+  project: z.string().optional().describe("Project to search. Recommended — enables room scope resolution."),
+  types:   z.array(ObsTypeSchema).optional().describe("Filter by observation type"),
+  limit:   z.number().int().min(1).max(50).default(10),
+  scope:   z.enum(["project", "personal", "all"]).default("all"),
+  detail:  ObservationDetailSchema.default("L1").describe("v0.6 detail level"),
+  room:    z.string().optional().describe("Explicit room scope. Omit to auto-resolve from the query."),
+});
+
+export const MemSessionExportSchema = z.object({
+  session_id: z.string().min(1).describe("Session ID — exports the session as a Markdown document (ginapse://session/<id>)"),
+});
+
 // ─────────────────────────────────────────────
 // Tool registry — name + schema + description
 // Single source of truth for both transports
@@ -317,6 +343,22 @@ export const TOOL_REGISTRY = {
   mem_merge_projects: {
     description: "Admin: merge project name variants into a canonical name. Useful when agents used different names for the same project.",
     schema: MemMergeProjectsSchema,
+  },
+  mem_resolve_uri: {
+    description: "v0.7: Resolve a ginapse:// URI (obs/session/project/room/stats/health) to its entity. Stable addressing for everything the agent saved.",
+    schema: MemResolveURISchema,
+  },
+  mem_room_overview: {
+    description: "v0.7: Room-level L0 abstract / L1 overview for a project (OpenViking directory summaries). Omit room to list all rooms; pass room for its overview + observations with URIs.",
+    schema: MemRoomOverviewSchema,
+  },
+  mem_search_planned: {
+    description: "v0.7: Planned search (OpenViking 'search' vs 'find'): resolves the room from the query, searches room-scoped first, escalates to project-wide if too few hits. Returns the rounds it ran.",
+    schema: MemSearchPlannedSchema,
+  },
+  mem_session_export: {
+    description: "v0.7: Export a session as an inspectable Markdown document (OpenViking 'sessions become files'), addressed by ginapse://session/<id>.",
+    schema: MemSessionExportSchema,
   },
 } as const;
 

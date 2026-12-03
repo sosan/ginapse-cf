@@ -45,7 +45,8 @@
               "strength": 1,
               "title": "Local-first memory storage",
               "topic_key": null,
-              "type": "decision"
+              "type": "decision",
+              "uri": "ginapse://obs/obs-personal-003"
             },
             {
               "created_at": "@T",
@@ -57,7 +58,8 @@
               "strength": 0.9,
               "title": "Commit message convention",
               "topic_key": null,
-              "type": "pattern"
+              "type": "pattern",
+              "uri": "ginapse://obs/obs-personal-002"
             },
             {
               "created_at": "@T",
@@ -69,7 +71,8 @@
               "strength": 1,
               "title": "User prefers short PRs",
               "topic_key": null,
-              "type": "learning"
+              "type": "learning",
+              "uri": "ginapse://obs/obs-personal-001"
             },
             {
               "created_at": "@T",
@@ -81,7 +84,8 @@
               "strength": 1,
               "title": "Session cookie sameSite config",
               "topic_key": null,
-              "type": "config"
+              "type": "config",
+              "uri": "ginapse://obs/obs-gin-025"
             },
             {
               "created_at": "@T",
@@ -93,7 +97,8 @@
               "strength": 0.3,
               "title": "Session lock contention metrics",
               "topic_key": null,
-              "type": "discovery"
+              "type": "discovery",
+              "uri": "ginapse://obs/obs-gin-024"
             },
             {
               "created_at": "@T",
@@ -105,7 +110,8 @@
               "strength": 0.28,
               "title": "Cookie expires drift on slow clocks",
               "topic_key": null,
-              "type": "bugfix"
+              "type": "bugfix",
+              "uri": "ginapse://obs/obs-gin-023"
             },
             {
               "created_at": "@T",
@@ -117,7 +123,8 @@
               "strength": 0.24,
               "title": "Use SQLite for local storage",
               "topic_key": "architecture/local-store",
-              "type": "decision"
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-021"
             },
             {
               "created_at": "@T",
@@ -129,7 +136,8 @@
               "strength": 1,
               "title": "Private audit notes",
               "topic_key": null,
-              "type": "discovery"
+              "type": "discovery",
+              "uri": "ginapse://obs/obs-gin-020"
             },
             {
               "created_at": "@T",
@@ -141,7 +149,8 @@
               "strength": 1,
               "title": "Retry with jitter helper",
               "topic_key": null,
-              "type": "pattern"
+              "type": "pattern",
+              "uri": "ginapse://obs/obs-gin-019"
             },
             {
               "created_at": "@T",
@@ -153,7 +162,8 @@
               "strength": 1,
               "title": "Semantic dedup threshold analysis",
               "topic_key": null,
-              "type": "discovery"
+              "type": "discovery",
+              "uri": "ginapse://obs/obs-gin-018"
             },
             {
               "created_at": "@T",
@@ -165,7 +175,8 @@
               "strength": 1,
               "title": "Internal RPC keep-alive design",
               "topic_key": null,
-              "type": "architecture"
+              "type": "architecture",
+              "uri": "ginapse://obs/obs-gin-017"
             },
             {
               "created_at": "@T",
@@ -177,7 +188,8 @@
               "strength": 1,
               "title": "Deprecate JSON logging in favor of OTLP",
               "topic_key": null,
-              "type": "decision"
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-016"
             },
             {
               "created_at": "@T",
@@ -189,7 +201,8 @@
               "strength": 0.35,
               "title": "Postgres connection pool sizing",
               "topic_key": null,
-              "type": "config"
+              "type": "config",
+              "uri": "ginapse://obs/obs-gin-015"
             },
             {
               "created_at": "@T",
@@ -201,7 +214,8 @@
               "strength": 1,
               "title": "K8s upgrade checklist for stateful sets",
               "topic_key": null,
-              "type": "learning"
+              "type": "learning",
+              "uri": "ginapse://obs/obs-gin-014"
             },
             {
               "created_at": "@T",
@@ -213,7 +227,8 @@
               "strength": 1,
               "title": "Null-safe metrics collector",
               "topic_key": null,
-              "type": "bugfix"
+              "type": "bugfix",
+              "uri": "ginapse://obs/obs-gin-013"
             }
           ],
           "session_id": "@id01"
@@ -502,7 +517,8 @@
             "strength": 0.65,
             "title": "Race condition in session refresh",
             "topic_key": null,
-            "type": "bugfix"
+            "type": "bugfix",
+            "uri": "ginapse://obs/obs-gin-006"
           },
           {
             "created_at": "@T",
@@ -515,7 +531,8 @@
             "strength": 1,
             "title": "Move session storage to Redis",
             "topic_key": null,
-            "type": "decision"
+            "type": "decision",
+            "uri": "ginapse://obs/obs-gin-007"
           },
           {
             "created_at": "@T",
@@ -528,7 +545,8 @@
             "strength": 0.42,
             "title": "Redis key expiry vs sliding sessions",
             "topic_key": null,
-            "type": "learning"
+            "type": "learning",
+            "uri": "ginapse://obs/obs-gin-008"
           },
           {
             "created_at": "@T",
@@ -541,7 +559,8 @@
             "strength": 0.2,
             "title": "Rate limiting at edge",
             "topic_key": null,
-            "type": "architecture"
+            "type": "architecture",
+            "uri": "ginapse://obs/obs-gin-009"
           },
           {
             "created_at": "@T",
@@ -554,7 +573,8 @@
             "strength": 0.15,
             "title": "Retry loop on 429 exhausted budget",
             "topic_key": null,
-            "type": "bugfix"
+            "type": "bugfix",
+            "uri": "ginapse://obs/obs-gin-010"
           },
           {
             "created_at": "@T",
@@ -567,7 +587,8 @@
             "strength": 1,
             "title": "Redis migration rationale",
             "topic_key": null,
-            "type": "rationale"
+            "type": "rationale",
+            "uri": "ginapse://obs/obs-gin-011"
           },
           {
             "created_at": "@T",
@@ -580,7 +601,8 @@
             "strength": 0.24,
             "title": "Use SQLite for local storage",
             "topic_key": "architecture/local-store",
-            "type": "decision"
+            "type": "decision",
+            "uri": "ginapse://obs/obs-gin-021"
           },
           {
             "created_at": "@T",
@@ -593,7 +615,8 @@
             "strength": 0.3,
             "title": "Session lock contention metrics",
             "topic_key": null,
-            "type": "discovery"
+            "type": "discovery",
+            "uri": "ginapse://obs/obs-gin-024"
           },
           {
             "created_at": "@T",
@@ -606,7 +629,8 @@
             "strength": 1,
             "title": "Session cookie sameSite config",
             "topic_key": null,
-            "type": "config"
+            "type": "config",
+            "uri": "ginapse://obs/obs-gin-025"
           },
           {
             "created_at": "@T",
@@ -619,7 +643,8 @@
             "strength": 1,
             "title": "Local-first memory storage",
             "topic_key": null,
-            "type": "decision"
+            "type": "decision",
+            "uri": "ginapse://obs/obs-personal-003"
           }
         ]
       }
@@ -645,7 +670,8 @@
             "strength": 1,
             "title": "Driver learned: fixture ordering",
             "topic_key": null,
-            "type": "learning"
+            "type": "learning",
+            "uri": "ginapse://obs/@id01"
           },
           {
             "created_at": "@T",
@@ -657,7 +683,8 @@
             "strength": 1,
             "title": "Prompt context",
             "topic_key": null,
-            "type": "discovery"
+            "type": "discovery",
+            "uri": "ginapse://obs/@id02"
           },
           {
             "created_at": "@T",
@@ -669,7 +696,8 @@
             "strength": 1,
             "title": "HNSW vector index swap",
             "topic_key": "architecture/vector-index",
-            "type": "architecture"
+            "type": "architecture",
+            "uri": "ginapse://obs/@id03"
           },
           {
             "created_at": "@T",
@@ -681,7 +709,8 @@
             "strength": 1,
             "title": "Local-first memory storage",
             "topic_key": null,
-            "type": "decision"
+            "type": "decision",
+            "uri": "ginapse://obs/obs-personal-003"
           },
           {
             "created_at": "@T",
@@ -693,7 +722,8 @@
             "strength": 0.9,
             "title": "Commit message convention",
             "topic_key": null,
-            "type": "pattern"
+            "type": "pattern",
+            "uri": "ginapse://obs/obs-personal-002"
           }
         ]
       }
@@ -1133,7 +1163,8 @@
             "strength": 1,
             "title": "Graceful shutdown pattern",
             "topic_key": null,
-            "type": "pattern"
+            "type": "pattern",
+            "uri": "ginapse://obs/obs-side-005"
           },
           {
             "created_at": "@T",
@@ -1145,7 +1176,8 @@
             "strength": 1,
             "title": "SSR hydration mismatch fix",
             "topic_key": null,
-            "type": "bugfix"
+            "type": "bugfix",
+            "uri": "ginapse://obs/obs-side-004"
           },
           {
             "created_at": "@T",
@@ -1157,7 +1189,8 @@
             "strength": 1,
             "title": "Edge caching warm-up strategy",
             "topic_key": null,
-            "type": "learning"
+            "type": "learning",
+            "uri": "ginapse://obs/obs-side-003"
           },
           {
             "created_at": "@T",
@@ -1169,7 +1202,8 @@
             "strength": 1,
             "title": "Server-side rendering via Vite",
             "topic_key": null,
-            "type": "decision"
+            "type": "decision",
+            "uri": "ginapse://obs/obs-side-002"
           },
           {
             "created_at": "@T",
@@ -1181,7 +1215,8 @@
             "strength": 1,
             "title": "Side project uses Postgres only",
             "topic_key": null,
-            "type": "architecture"
+            "type": "architecture",
+            "uri": "ginapse://obs/obs-side-001"
           }
         ]
       }
@@ -1216,6 +1251,447 @@
           "total_relations": 10,
           "total_sessions": 5
         }
+      }
+    },
+    {
+      "name": "resolve_uri_obs",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "ginapse://obs/obs-gin-001"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "found": true,
+          "kind": "observation",
+          "observation": {
+            "access_count": 0,
+            "agent": "claude-code",
+            "archived_at": null,
+            "content": "Checked: /login flow, refresh token handling, cookie flags.",
+            "content_hash": "5879b281b743a8e9",
+            "created_at": "@T",
+            "deleted_at": null,
+            "duplicate_count": 0,
+            "id": "obs-gin-001",
+            "last_accessed": "@T",
+            "last_seen_at": null,
+            "privacy": "public",
+            "project": "ginapse-cf",
+            "prompt_context": null,
+            "revision_count": 0,
+            "room": "architecture",
+            "scope": "project",
+            "session_id": "sess-gin-001",
+            "strength": 1,
+            "superseded_by": null,
+            "title": "Auth uses RS256 JWT with 15 min TTL",
+            "topic_key": "architecture/auth-model",
+            "type": "architecture",
+            "updated_at": "@T",
+            "verbatim": null
+          },
+          "uri": "ginapse://obs/obs-gin-001"
+        }
+      }
+    },
+    {
+      "name": "resolve_uri_obs_missing",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "ginapse://obs/obs-gin-999"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "found": false,
+          "kind": "observation",
+          "observation": null,
+          "uri": "ginapse://obs/obs-gin-999"
+        }
+      }
+    },
+    {
+      "name": "resolve_uri_session",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "ginapse://session/sess-gin-001"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "found": true,
+          "kind": "session",
+          "observations": [
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-001",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Auth uses RS256 JWT with 15 min TTL",
+              "topic_key": "architecture/auth-model",
+              "type": "architecture",
+              "uri": "ginapse://obs/obs-gin-001"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-002",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Refresh tokens honoured via httpOnly cookie",
+              "topic_key": "architecture/refresh-token",
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-002"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-003",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.8,
+              "strength": 0.8,
+              "title": "Middleware chain for route guards",
+              "topic_key": null,
+              "type": "pattern",
+              "uri": "ginapse://obs/obs-gin-003"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-004",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "CORS allowlist for staging",
+              "topic_key": null,
+              "type": "config",
+              "uri": "ginapse://obs/obs-gin-004"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-005",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "Upstream lib leaks stack traces",
+              "topic_key": null,
+              "type": "discovery",
+              "uri": "ginapse://obs/obs-gin-005"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-gin-023",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.28,
+              "strength": 0.28,
+              "title": "Cookie expires drift on slow clocks",
+              "topic_key": null,
+              "type": "bugfix",
+              "uri": "ginapse://obs/obs-gin-023"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-personal-001",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 1,
+              "strength": 1,
+              "title": "User prefers short PRs",
+              "topic_key": null,
+              "type": "learning",
+              "uri": "ginapse://obs/obs-personal-001"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L2",
+              "id": "obs-personal-002",
+              "project": "ginapse-cf",
+              "room": null,
+              "score": 0.9,
+              "strength": 0.9,
+              "title": "Commit message convention",
+              "topic_key": null,
+              "type": "pattern",
+              "uri": "ginapse://obs/obs-personal-002"
+            }
+          ],
+          "session": {
+            "accomplished": "Auth middleware chain drafted; rate limit decision.",
+            "agent": "claude-code",
+            "beliefs_formed": "[]",
+            "discoveries": "Upstream lib leaks stack traces with debug flag on.",
+            "ended_at": "@T",
+            "episode_id": null,
+            "files": "src/auth/middleware.ts, src/auth/cookies.ts",
+            "goal": "Design auth and refresh token flow",
+            "id": "sess-gin-001",
+            "next_steps": "Rollout cookies to staging; verify TTL in prod.",
+            "project": "ginapse-cf",
+            "started_at": "@T",
+            "summary": "Auth loop designed; refresh stored httpOnly; CORS pinned."
+          },
+          "uri": "ginapse://session/sess-gin-001"
+        }
+      }
+    },
+    {
+      "name": "resolve_uri_project",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "ginapse://project/ginapse-cf"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "kind": "project",
+          "observation_count": 30,
+          "project": "ginapse-cf",
+          "room_count": 2,
+          "rooms": [
+            "architecture",
+            "session"
+          ],
+          "unroomed_count": 25,
+          "uri": "ginapse://project/ginapse-cf"
+        }
+      }
+    },
+    {
+      "name": "resolve_uri_room",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "ginapse://project/ginapse-cf/room/architecture"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "abstract": "architecture: 4 observations; latest: HNSW vector index swap",
+          "found": true,
+          "kind": "room",
+          "observation_count": 4,
+          "observations": [
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Checked: /login flow, refresh token handling, cookie flags.",
+              "id": "obs-gin-001",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Auth uses RS256 JWT with 15 min TTL",
+              "topic_key": "architecture/auth-model",
+              "type": "architecture",
+              "uri": "ginapse://obs/obs-gin-001"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Updated: refresh token rotation now single-use with reuse detection.",
+              "id": "obs-gin-002",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Refresh tokens honoured via httpOnly cookie",
+              "topic_key": "architecture/refresh-token",
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-002"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Use SQLite for local storage — superseded by Redis decision.",
+              "id": "obs-gin-021",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 0.24,
+              "strength": 0.24,
+              "title": "Use SQLite for local storage",
+              "topic_key": "architecture/local-store",
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-021"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Decision: replace LanceDB with pure-Go HNSW persisted in SQLite.",
+              "id": "@id01",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "HNSW vector index swap",
+              "topic_key": "architecture/vector-index",
+              "type": "architecture",
+              "uri": "ginapse://obs/@id01"
+            }
+          ],
+          "overview": "- HNSW vector index swap (architecture) ginapse://obs/@id01\n- Auth uses RS256 JWT with 15 min TTL (architecture) ginapse://obs/obs-gin-001\n- Refresh tokens honoured via httpOnly cookie (decision) ginapse://obs/obs-gin-002\n- Use SQLite for local storage (decision) ginapse://obs/obs-gin-021",
+          "project": "ginapse-cf",
+          "room": "architecture",
+          "uri": "ginapse://project/ginapse-cf/room/architecture"
+        }
+      }
+    },
+    {
+      "name": "resolve_uri_invalid",
+      "tool": "mem_resolve_uri",
+      "args": {
+        "uri": "http://nope"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: Error: Invalid URI: http://nope"
+      }
+    },
+    {
+      "name": "room_overview_list",
+      "tool": "mem_room_overview",
+      "args": {
+        "project": "ginapse-cf",
+        "detail": "L1"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "project": "ginapse-cf",
+          "room_count": 2,
+          "rooms": [
+            {
+              "abstract": "architecture: 4 observations; latest: HNSW vector index swap",
+              "observation_count": 4,
+              "room": "architecture",
+              "uri": "ginapse://project/ginapse-cf/room/architecture"
+            },
+            {
+              "abstract": "session: 1 observation; latest: Session summary: run parity harness",
+              "observation_count": 1,
+              "room": "session",
+              "uri": "ginapse://project/ginapse-cf/room/session"
+            }
+          ],
+          "unroomed_count": 25,
+          "uri": "ginapse://project/ginapse-cf"
+        }
+      }
+    },
+    {
+      "name": "room_overview_room",
+      "tool": "mem_room_overview",
+      "args": {
+        "project": "ginapse-cf",
+        "room": "architecture",
+        "detail": "L1"
+      },
+      "expected": {
+        "isError": false,
+        "content": {
+          "abstract": "architecture: 4 observations; latest: HNSW vector index swap",
+          "found": true,
+          "observation_count": 4,
+          "observations": [
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Checked: /login flow, refresh token handling, cookie flags.",
+              "id": "obs-gin-001",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Auth uses RS256 JWT with 15 min TTL",
+              "topic_key": "architecture/auth-model",
+              "type": "architecture",
+              "uri": "ginapse://obs/obs-gin-001"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Updated: refresh token rotation now single-use with reuse detection.",
+              "id": "obs-gin-002",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "Refresh tokens honoured via httpOnly cookie",
+              "topic_key": "architecture/refresh-token",
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-002"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Use SQLite for local storage — superseded by Redis decision.",
+              "id": "obs-gin-021",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 0.24,
+              "strength": 0.24,
+              "title": "Use SQLite for local storage",
+              "topic_key": "architecture/local-store",
+              "type": "decision",
+              "uri": "ginapse://obs/obs-gin-021"
+            },
+            {
+              "created_at": "@T",
+              "detail": "L1",
+              "excerpt": "Decision: replace LanceDB with pure-Go HNSW persisted in SQLite.",
+              "id": "@id01",
+              "project": "ginapse-cf",
+              "room": "architecture",
+              "score": 1,
+              "strength": 1,
+              "title": "HNSW vector index swap",
+              "topic_key": "architecture/vector-index",
+              "type": "architecture",
+              "uri": "ginapse://obs/@id01"
+            }
+          ],
+          "overview": "- HNSW vector index swap (architecture) ginapse://obs/@id01\n- Auth uses RS256 JWT with 15 min TTL (architecture) ginapse://obs/obs-gin-001\n- Refresh tokens honoured via httpOnly cookie (decision) ginapse://obs/obs-gin-002\n- Use SQLite for local storage (decision) ginapse://obs/obs-gin-021",
+          "project": "ginapse-cf",
+          "room": "architecture",
+          "uri": "ginapse://project/ginapse-cf/room/architecture"
+        }
+      }
+    },
+    {
+      "name": "search_planned",
+      "tool": "mem_search_planned",
+      "args": {
+        "query": "architecture auth token",
+        "project": "ginapse-cf",
+        "limit": 5,
+        "scope": "all",
+        "detail": "L1"
+      },
+      "expected": {
+        "isError": true,
+        "content": "Error: SqliteError: unknown special query: "
+      }
+    },
+    {
+      "name": "session_export",
+      "tool": "mem_session_export",
+      "args": {
+        "session_id": "sess-gin-001"
+      },
+      "expected": {
+        "isError": false,
+        "content": "# Session sess-gin-001\n\n- URI: ginapse://session/sess-gin-001\n- Project: ginapse-cf\n- Agent: claude-code\n- Started: 2023-11-14T22:13:20.000Z\n- Ended: 2023-11-14T23:13:20.000Z\n- Goal: Design auth and refresh token flow\n- Summary: Auth loop designed; refresh stored httpOnly; CORS pinned.\n- Discoveries: Upstream lib leaks stack traces with debug flag on.\n- Accomplished: Auth middleware chain drafted; rate limit decision.\n- Next steps: Rollout cookies to staging; verify TTL in prod.\n- Files: src/auth/middleware.ts, src/auth/cookies.ts\n\n## Observations (8)\n\n### Auth uses RS256 JWT with 15 min TTL (architecture)\n- URI: ginapse://obs/obs-gin-001\n- Created: 2023-11-14T22:16:20.000Z\n- Room: architecture\n\nChecked: /login flow, refresh token handling, cookie flags.\n\n### Refresh tokens honoured via httpOnly cookie (decision)\n- URI: ginapse://obs/obs-gin-002\n- Created: 2023-11-14T22:19:20.000Z\n- Room: architecture\n\nUpdated: refresh token rotation now single-use with reuse detection.\n\n### Middleware chain for route guards (pattern)\n- URI: ginapse://obs/obs-gin-003\n- Created: 2023-11-14T22:22:20.000Z\n- Room: —\n\nMiddleware chain pattern: guard → session → rate limit → handler.\n\n### CORS allowlist for staging (config)\n- URI: ginapse://obs/obs-gin-004\n- Created: 2023-11-14T22:25:20.000Z\n- Room: —\n\nCORS allowlist: only *.example.net and localhost dev ports.\n\n### Upstream lib leaks stack traces (discovery)\n- URI: ginapse://obs/obs-gin-005\n- Created: 2023-11-14T22:28:20.000Z\n- Room: —\n\nUpstream lib leaks stack traces in 500 responses when debug flag is on.\n\n### Cookie expires drift on slow clocks (bugfix)\n- URI: ginapse://obs/obs-gin-023\n- Created: 2023-11-14T23:22:20.000Z\n- Room: —\n\nCookie expires drift on slow clocks caused forced re-login.\n\n### User prefers short PRs (learning)\n- URI: ginapse://obs/obs-personal-001\n- Created: 2023-11-14T23:46:20.000Z\n- Room: —\n\nUser prefers short PRs with single-topic commits.\n\n### Commit message convention (pattern)\n- URI: ginapse://obs/obs-personal-002\n- Created: 2023-11-14T23:49:20.000Z\n- Room: —\n\nCommit message convention: conventional commits with scope.\n"
       }
     }
   ]

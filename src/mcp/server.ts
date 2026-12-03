@@ -221,6 +221,23 @@ async function dispatch(core: GinapseCore, name: ToolName, args: unknown): Promi
     case "mem_merge_projects":
       return core.mem_merge_projects(a.variants as string[], a.canonical as string);
 
+    // ── v0.7 — ginapse:// URIs + OpenViking-inspired navigation ──
+    case "mem_resolve_uri":
+      return core.mem_resolve_uri(a.uri as string);
+
+    case "mem_room_overview":
+      return core.mem_room_overview({
+        project: a.project as string,
+        room: a.room as string | undefined,
+        detail: a.detail as "L0" | "L1" | "L2" | undefined,
+      });
+
+    case "mem_search_planned":
+      return core.mem_search_planned(a as any);
+
+    case "mem_session_export":
+      return core.mem_session_export(a.session_id as string);
+
     // ── v0.3 — Episodic Memory ─────────────────
     case "mem_beliefs":
       return core.mem_beliefs(a.project as string, a.min_confidence as number | undefined);

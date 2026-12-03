@@ -11,6 +11,7 @@
 package core
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -18,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"ginapse-go/internal/decision"
 	"ginapse-go/internal/workingmem"
@@ -341,19 +343,53 @@ func (c *GinapseCore) MemSearch(input MemSearchInput) (any, error) {
 		return nil
 	})
 
+	// v0.7: room-scoped post-filter (OpenViking directory-scoped search)
+	roomFiltered := results
+	if input.Room != nil {
+		roomFiltered = []scoreResultItem{}
+		for _, r := range results {
+			if r.obs.Room != nil && *r.obs.Room == *input.Room {
+				roomFiltered = append(roomFiltered, r)
+			}
+		}
+	}
+
 	compact := []CompactResult{}
-	for _, r := range results {
+	for _, r := range roomFiltered {
 		compact = append(compact, c.formatCompact(r.obs, orDefault(input.Detail, "L1"), formatOpts{
 			score: r.score, relationContext: r.relationContext,
 		}))
 	}
 
 	// v0.3: expand to Episode if requested
-	if input.ExpandEpisode && len(results) > 0 {
-		return c.reconstructor.Reconstruct(results[0].obs, EpisodeOpts{})
+	if input.ExpandEpisode && len(roomFiltered) > 0 {
+		return c.reconstructor.Reconstruct(roomFiltered[0].obs, EpisodeOpts{})
 	}
 
 	return compact, nil
+}
+
+// MemSearchFlat — v0.3 episodic retrieval (flat hybrid, no episode), v0.7 room filter.
+func (c *GinapseCore) MemSearchFlat(input MemSearchInput) ([]CompactResult, error) {
+	queryEmbedding, err := c.embedder.EmbedQuery(input.Query, map[string]any{"level": "drawer"})
+	if err != nil {
+		return nil, err
+	}
+	scored, err := HybridV4(HybridV4Input{
+		Query: input.Query, QueryEmbedding: queryEmbedding, Project: input.Project,
+		Store: c.store, Vectors: c.vectors, Now: timeNowMs, Limit: int(orDefaultInt64(input.Limit, 10)),
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := []CompactResult{}
+	for _, r := range scored {
+		if input.Room != nil && (r.Obs.Room == nil || *r.Obs.Room != *input.Room) {
+			continue
+		}
+		out = append(out, c.formatCompact(r.Obs, orDefault(input.Detail, "L1"), formatOpts{score: r.Score}))
+	}
+	return out, nil
 }
 
 func orEmptyStrings(in []string) []string {
@@ -584,6 +620,7 @@ type formatOpts struct {
 func (c *GinapseCore) formatCompact(obs Observation, detail string, opts formatOpts) CompactResult {
 	base := CompactResult{
 		ID:        obs.ID,
+		URI:       ObsURI(obs.ID),
 		Title:     obs.Title,
 		Type:      obs.Type,
 		TopicKey:  obs.TopicKey,
@@ -1100,6 +1137,441 @@ func (c *GinapseCore) MemStats(project *string) (StatsResult, error) {
 	}
 	return StatsResult{StoreStats: stats, Embedder: c.embedder.ModelID(), EmbedderDims: c.embedder.Dims()}, nil
 }
+
+// ────────────────────────────────────────────
+// v0.7 — ginapse:// URI scheme + OpenViking-inspired navigation
+// (URI addressing, room-level L0/L1, scope resolution, planned search,
+//  session export)
+// ────────────────────────────────────────────
+
+var ginapseURIRe = regexp.MustCompile(`^ginapse://([^/]+)(?:/(.*))?$`)
+
+// MemResolveURI — resolve a ginapse:// URI to its entity.
+func (c *GinapseCore) MemResolveURI(uri string) (map[string]any, error) {
+	if uri == "ginapse://stats" {
+		stats, err := c.MemStats(nil)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"uri": uri, "kind": "stats", "stats": stats}, nil
+	}
+	if uri == "ginapse://health" {
+		stats, err := c.MemStats(nil)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"uri": uri, "kind": "health",
+			"health": map[string]any{
+				"status": "ok", "observations": stats.TotalObservations,
+				"embedder": stats.Embedder, "ts": timeNowMs(),
+			},
+		}, nil
+	}
+
+	m := ginapseURIRe.FindStringSubmatch(uri)
+	if m == nil {
+		return nil, toCompatErr(fmt.Sprintf("Error: Invalid URI: %s", uri))
+	}
+	kind := m[1]
+	rest := m[2]
+
+	switch kind {
+	case "obs":
+		obs, err := c.MemGetObservation(rest)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{"uri": uri, "kind": "observation", "found": obs != nil, "observation": obs}, nil
+
+	case "session":
+		session, ok, err := c.store.GetSession(rest)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return map[string]any{"uri": uri, "kind": "session", "found": false, "session": nil, "observations": []CompactResult{}}, nil
+		}
+		timeline, err := c.store.Timeline(session.ID)
+		if err != nil {
+			return nil, err
+		}
+		obsList := []CompactResult{}
+		for _, o := range timeline {
+			obsList = append(obsList, c.formatCompact(o, "L2", formatOpts{score: o.Strength}))
+		}
+		return map[string]any{"uri": uri, "kind": "session", "found": true, "session": session, "observations": obsList}, nil
+
+	case "project":
+		parts := strings.Split(rest, "/")
+		if len(parts) >= 3 && parts[1] == "room" {
+			ov, err := c.MemRoomOverview(parts[0], ptr(strings.Join(parts[2:], "/")), "L1")
+			if err != nil {
+				return nil, err
+			}
+			b, err := json.Marshal(ov)
+			if err != nil {
+				return nil, err
+			}
+			mm := map[string]any{}
+			if err := json.Unmarshal(b, &mm); err != nil {
+				return nil, err
+			}
+			mm["uri"] = uri
+			mm["kind"] = "room"
+			return mm, nil
+		}
+		if len(parts) != 1 || parts[0] == "" {
+			return nil, toCompatErr(fmt.Sprintf("Error: Invalid URI: %s", uri))
+		}
+		all, err := c.store.GetAll(rest, 1000)
+		if err != nil {
+			return nil, err
+		}
+		roomSet := map[string]bool{}
+		unroomed := int64(0)
+		for _, o := range all {
+			if o.Room == nil {
+				unroomed++
+			} else {
+				roomSet[*o.Room] = true
+			}
+		}
+		rooms := make([]string, 0, len(roomSet))
+		for r := range roomSet {
+			rooms = append(rooms, r)
+		}
+		sort.Strings(rooms)
+		return map[string]any{
+			"uri": uri, "kind": "project", "project": rest,
+			"observation_count": len(all), "room_count": len(rooms),
+			"unroomed_count": unroomed, "rooms": rooms,
+		}, nil
+	}
+	return nil, toCompatErr(fmt.Sprintf("Error: Invalid URI: %s", uri))
+}
+
+// MemRoomOverview — room-level L0 (abstract) / L1 (overview), OpenViking-style.
+// Extractive and deterministic: no LLM call.
+func (c *GinapseCore) MemRoomOverview(project string, room *string, detail string) (any, error) {
+	all, err := c.store.GetAll(project, 1000)
+	if err != nil {
+		return nil, err
+	}
+
+	if room == nil {
+		byRoom := map[string][]Observation{}
+		var unroomed int64
+		for _, o := range all {
+			if o.Room == nil {
+				unroomed++
+				continue
+			}
+			byRoom[*o.Room] = append(byRoom[*o.Room], o)
+		}
+		names := make([]string, 0, len(byRoom))
+		for name := range byRoom {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		rooms := []RoomSummary{}
+		for _, name := range names {
+			obs := byRoom[name]
+			abstract, _ := roomAbstract(name, obs)
+			rooms = append(rooms, RoomSummary{
+				Room: name, URI: RoomURI(project, name),
+				Abstract: abstract, ObservationCount: int64(len(obs)),
+			})
+		}
+		return RoomListResult{
+			Project: project, URI: ProjectURI(project),
+			RoomCount: int64(len(rooms)), UnroomedCount: unroomed, Rooms: rooms,
+		}, nil
+	}
+
+	roomObs := []Observation{}
+	for _, o := range all {
+		if o.Room != nil && *o.Room == *room {
+			roomObs = append(roomObs, o)
+		}
+	}
+	sort.Slice(roomObs, func(i, j int) bool {
+		if roomObs[i].CreatedAt != roomObs[j].CreatedAt {
+			return roomObs[i].CreatedAt < roomObs[j].CreatedAt
+		}
+		return roomObs[i].ID < roomObs[j].ID
+	})
+	abstract, overview := roomAbstract(*room, roomObs)
+	obsList := []CompactResult{}
+	for _, o := range roomObs {
+		obsList = append(obsList, c.formatCompact(o, orDefault(detail, "L1"), formatOpts{score: o.Strength}))
+	}
+	return RoomOverviewResult{
+		Project: project, Room: *room, URI: RoomURI(project, *room),
+		Found: len(roomObs) > 0, Abstract: abstract, Overview: overview,
+		ObservationCount: int64(len(roomObs)), Observations: obsList,
+	}, nil
+}
+
+// roomAbstract — extractive L0 one-liner + L1 top-5 overview with URIs.
+func roomAbstract(room string, obs []Observation) (string, string) {
+	if len(obs) == 0 {
+		return room + ": empty", ""
+	}
+	latest := obs[0]
+	for _, o := range obs[1:] {
+		if o.CreatedAt > latest.CreatedAt || (o.CreatedAt == latest.CreatedAt && o.ID > latest.ID) {
+			latest = o
+		}
+	}
+	plural := "s"
+	if len(obs) == 1 {
+		plural = ""
+	}
+	abstract := fmt.Sprintf("%s: %d observation%s; latest: %s", room, len(obs), plural, latest.Title)
+	sorted := make([]Observation, len(obs))
+	copy(sorted, obs)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].Saliency != sorted[j].Saliency {
+			return sorted[i].Saliency > sorted[j].Saliency
+		}
+		return sorted[i].ID < sorted[j].ID
+	})
+	top := sorted
+	if len(top) > 5 {
+		top = top[:5]
+	}
+	lines := make([]string, 0, len(top))
+	for _, o := range top {
+		lines = append(lines, fmt.Sprintf("- %s (%s) %s", o.Title, o.Type, ObsURI(o.ID)))
+	}
+	return abstract, strings.Join(lines, "\n")
+}
+
+var nonAlnumRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func tokenizeLower(s string) []string {
+	parts := nonAlnumRe.Split(strings.ToLower(s), -1)
+	out := []string{}
+	for _, p := range parts {
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// ResolveRoomForQuery — TrieHI-light: match query tokens against room names
+// before vector ranking. Deterministic: max token-overlap, ties → room asc.
+func (c *GinapseCore) ResolveRoomForQuery(query, project string) (*string, error) {
+	all, err := c.store.GetAll(project, 1000)
+	if err != nil {
+		return nil, err
+	}
+	roomSet := map[string]bool{}
+	for _, o := range all {
+		if o.Room != nil {
+			roomSet[*o.Room] = true
+		}
+	}
+	rooms := make([]string, 0, len(roomSet))
+	for r := range roomSet {
+		rooms = append(rooms, r)
+	}
+	sort.Strings(rooms)
+	if len(rooms) == 0 {
+		return nil, nil
+	}
+	qTokens := tokenizeLower(query)
+	var best *string
+	bestScore := 0
+	for _, room := range rooms {
+		rTokens := tokenizeLower(room)
+		score := 0
+		for _, t := range qTokens {
+			for _, rt := range rTokens {
+				if rt == t || strings.Contains(rt, t) || strings.Contains(t, rt) {
+					score++
+					break
+				}
+			}
+		}
+		if score > bestScore {
+			bestScore = score
+			r := room
+			best = &r
+		}
+	}
+	if bestScore > 0 {
+		return best, nil
+	}
+	return nil, nil
+}
+
+// MemSearchPlanned — OpenViking `search` (planned) vs `find` (direct):
+// round 1 scoped to the resolved room, escalates to project-wide when the
+// scoped round returns too few results.
+func (c *GinapseCore) MemSearchPlanned(input MemSearchInput) (SearchPlannedResult, error) {
+	limit := orDefaultInt64(input.Limit, 10)
+	var resolvedRoom *string
+	if input.Room != nil {
+		resolvedRoom = input.Room
+	} else if input.Project != nil {
+		r, err := c.ResolveRoomForQuery(input.Query, *input.Project)
+		if err != nil {
+			return SearchPlannedResult{}, err
+		}
+		resolvedRoom = r
+	}
+
+	rounds := []PlannedRound{}
+	results := []CompactResult{}
+	seen := map[string]bool{}
+
+	runRound := func(room *string, scope string) error {
+		in := input
+		in.Limit = limit
+		in.ExpandEpisode = false
+		in.Room = room
+		flat, err := c.MemSearchFlat(in)
+		if err != nil {
+			return err
+		}
+		top := 0.0
+		if len(flat) > 0 {
+			top = flat[0].Score
+		}
+		rounds = append(rounds, PlannedRound{Scope: scope, Room: room, Count: int64(len(flat)), TopScore: top})
+		for _, r := range flat {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				results = append(results, r)
+			}
+		}
+		return nil
+	}
+
+	if resolvedRoom != nil {
+		if err := runRound(resolvedRoom, "room"); err != nil {
+			return SearchPlannedResult{}, err
+		}
+	}
+	minNeeded := int64(3)
+	if limit < 3 {
+		minNeeded = limit
+	}
+	if int64(len(results)) < minNeeded {
+		scope := "all"
+		if input.Project != nil {
+			scope = "project"
+		}
+		if err := runRound(nil, scope); err != nil {
+			return SearchPlannedResult{}, err
+		}
+	}
+
+	if int64(len(results)) > limit {
+		results = results[:limit]
+	}
+
+	// Reinforce + log like MemSearch
+	c.scheduler.Schedule(func() error {
+		seenTypes := map[string]bool{}
+		var types []string
+		for _, r := range results {
+			if err := c.store.Reinforce(r.ID); err != nil {
+				return err
+			}
+			if !seenTypes[string(r.Type)] {
+				seenTypes[string(r.Type)] = true
+				types = append(types, string(r.Type))
+			}
+		}
+		if input.Project != nil {
+			return c.store.LogSearch(input.Query, *input.Project, orEmptyStrings(types))
+		}
+		return nil
+	})
+
+	return SearchPlannedResult{
+		Query: input.Query, Project: input.Project, ResolvedRoom: resolvedRoom,
+		Rounds: rounds, Results: results,
+	}, nil
+}
+
+// MemSessionExport — session as an inspectable Markdown document
+// (OpenViking "sessions become files you can read"), addressed by
+// ginapse://session/<id>.
+func (c *GinapseCore) MemSessionExport(sessionID string) (string, error) {
+	session, ok, err := c.store.GetSession(sessionID)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", toCompatErr(fmt.Sprintf("Error: Session %s not found", sessionID))
+	}
+	obs, err := c.store.Timeline(sessionID)
+	if err != nil {
+		return "", err
+	}
+	iso := func(ts int64) string {
+		return time.UnixMilli(ts).UTC().Format("2006-01-02T15:04:05.000Z07:00")
+	}
+	agent := "—"
+	if session.Agent != nil {
+		agent = *session.Agent
+	}
+	ended := "—"
+	if session.EndedAt != nil {
+		ended = iso(*session.EndedAt)
+	}
+	lines := []string{
+		fmt.Sprintf("# Session %s", session.ID),
+		"",
+		fmt.Sprintf("- URI: %s", SessionURI(session.ID)),
+		fmt.Sprintf("- Project: %s", session.Project),
+		fmt.Sprintf("- Agent: %s", agent),
+		fmt.Sprintf("- Started: %s", iso(session.StartedAt)),
+		fmt.Sprintf("- Ended: %s", ended),
+	}
+	if session.Goal != nil {
+		lines = append(lines, fmt.Sprintf("- Goal: %s", *session.Goal))
+	}
+	if session.Summary != nil {
+		lines = append(lines, fmt.Sprintf("- Summary: %s", *session.Summary))
+	}
+	if session.Discoveries != nil {
+		lines = append(lines, fmt.Sprintf("- Discoveries: %s", *session.Discoveries))
+	}
+	if session.Accomplished != nil {
+		lines = append(lines, fmt.Sprintf("- Accomplished: %s", *session.Accomplished))
+	}
+	if session.NextSteps != nil {
+		lines = append(lines, fmt.Sprintf("- Next steps: %s", *session.NextSteps))
+	}
+	if session.Files != nil {
+		lines = append(lines, fmt.Sprintf("- Files: %s", *session.Files))
+	}
+	lines = append(lines, "", fmt.Sprintf("## Observations (%d)", len(obs)), "")
+	for _, o := range obs {
+		room := "—"
+		if o.Room != nil {
+			room = *o.Room
+		}
+		lines = append(lines,
+			fmt.Sprintf("### %s (%s)", o.Title, o.Type),
+			fmt.Sprintf("- URI: %s", ObsURI(o.ID)),
+			fmt.Sprintf("- Created: %s", iso(o.CreatedAt)),
+			fmt.Sprintf("- Room: %s", room),
+			"",
+			o.Content,
+			"",
+		)
+	}
+	return strings.Join(lines, "\n"), nil
+}
+
+func ptr(s string) *string { return &s }
 
 // ────────────────────────────────────────────
 // 18. mem_doctor

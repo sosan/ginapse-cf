@@ -9,8 +9,8 @@ import { ZodError } from "zod";
 // ─────────────────────────────────────────────
 
 describe("TOOL_REGISTRY", () => {
-  it("exports exactly 29 tools", () => {
-    expect(Object.keys(TOOL_REGISTRY).length).toBe(29);
+  it("exports exactly 33 tools", () => {
+    expect(Object.keys(TOOL_REGISTRY).length).toBe(33);
   });
 
   it("every tool has a non-empty description", () => {

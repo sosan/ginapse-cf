@@ -82,6 +82,21 @@ func CosineSim(a, b []float64) float64 {
 	return dot / (math.Sqrt(normA)*math.Sqrt(normB) + 1e-8)
 }
 
+// ─────────────────────────────────────────────
+// ginapse:// URI scheme — stable addressing (utils.ts parity).
+// Segments are raw (must not contain "/").
+// ─────────────────────────────────────────────
+
+func ObsURI(id string) string { return "ginapse://obs/" + id }
+
+func SessionURI(id string) string { return "ginapse://session/" + id }
+
+func ProjectURI(project string) string { return "ginapse://project/" + project }
+
+func RoomURI(project, room string) string {
+	return "ginapse://project/" + project + "/room/" + room
+}
+
 // BuildRoom — topic_key "a/b" → "a".
 func BuildRoom(topicKey string) string {
 	if topicKey == "" {

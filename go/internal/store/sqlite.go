@@ -499,13 +499,13 @@ func escapeIdent(k string) string { return "`" + k + "`" }
 
 func (s *Store) GetSession(id string) (core.Session, bool, error) {
 	var sess core.Session
-	var agent, summary, goal, discoveries, accomplished, nextSteps, files, episodeID sql.NullString
+	var agent, summary, goal, discoveries, accomplished, nextSteps, files, episodeID, beliefsFormed sql.NullString
 	var endedAt sql.NullInt64
 	err := s.db.QueryRow(`SELECT id, project, agent, summary, goal, discoveries,
-        accomplished, next_steps, files, started_at, ended_at
+        accomplished, next_steps, files, started_at, ended_at, beliefs_formed
         FROM sessions WHERE id = ?`, id).Scan(
 		&sess.ID, &sess.Project, &agent, &summary, &goal, &discoveries,
-		&accomplished, &nextSteps, &files, &sess.StartedAt, &endedAt)
+		&accomplished, &nextSteps, &files, &sess.StartedAt, &endedAt, &beliefsFormed)
 	if err == sql.ErrNoRows {
 		return sess, false, nil
 	}
@@ -515,6 +515,7 @@ func (s *Store) GetSession(id string) (core.Session, bool, error) {
 	sess.Agent, sess.Summary, sess.Goal = nullStr(agent), nullStr(summary), nullStr(goal)
 	sess.Discoveries, sess.Accomplished = nullStr(discoveries), nullStr(accomplished)
 	sess.NextSteps, sess.Files, sess.EpisodeID = nullStr(nextSteps), nullStr(files), nullStr(episodeID)
+	sess.BeliefsFormed = beliefsFormed.String
 	if endedAt.Valid {
 		v := endedAt.Int64
 		sess.EndedAt = &v

@@ -44,6 +44,7 @@ interface ExpectedFile {
 
 // ── Normalization ───────────────────────────
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const UUID_EMBEDDED_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const EPOCH_MIN = 1_500_000_000_000;
 const EPOCH_MAX = 3_000_000_000_000;
 const LATENCY_KEY_RE = /duration|elapsed|took|latency/i;
@@ -56,6 +57,17 @@ function normalize(value: unknown, ids: Map<string, string>, key = ""): unknown 
       const token = `@id${String(ids.size + 1).padStart(2, "0")}`;
       ids.set(value, token);
       return token;
+    }
+    // v0.7: ginapse://obs/<uuid> URIs embed the uuid inside a larger string
+    if (UUID_EMBEDDED_RE.test(value)) {
+      UUID_EMBEDDED_RE.lastIndex = 0;
+      return value.replace(UUID_EMBEDDED_RE, (m) => {
+        const seen = ids.get(m);
+        if (seen) return seen;
+        const token = `@id${String(ids.size + 1).padStart(2, "0")}`;
+        ids.set(m, token);
+        return token;
+      });
     }
     return value;
   }

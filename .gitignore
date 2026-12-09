@@ -31,3 +31,5 @@ tests/parity/.debug/
 2026-*caveatcaveat*.txt
 *.bak
 go/ginapse
+ginapse-cf/sdd/
+sdd/

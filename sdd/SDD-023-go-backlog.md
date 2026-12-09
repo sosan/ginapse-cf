@@ -21,15 +21,15 @@ TS está congelado post-paridad; features nuevas son Go-only.
 | TS entrypoint | Estado Go | Notas |
 |---|---|---|
 | `self-hosted.ts` (Postgres + Qdrant) | ✅ `GINAPSE_BACKEND=selfhosted` | `internal/store/postgres.go` + `internal/vector/qdrant.go`; compose `docker/docker-compose.selfhosted.yml` (añadido — faltaba, era el drift) |
-| `clickhouse.ts` / `clickhouse-tei.ts` | ✅ `GINAPSE_BACKEND=clickhouse[-tei]` | `internal/clickhouse` (Store+Vectors vía HTTP API); verificado contra CH 24 real (save/search/stats); TEI cubierto con httptest (descarga de modelo bloqueada en sandbox) |
+| `clickhouse.ts` / `clickhouse-tei.ts` | ✅ `GINAPSE_BACKEND=clickhouse[-tei]` | `internal/clickhouse` (Store+Vectors vía HTTP API, parámetros bindeados `{name:Type}`); `EnsureSchema` crea DB + tablas base + columnas compat + vista `weak_observations` idempotente (el initdb del compose corre en `default` y su MV con `FINAL` falla en CH ≥24). Sin índice ANN (`usearch` eliminado en CH 24.10; `vector_similarity` es experimental) — búsqueda por `cosineDistance` exacto. Verificado contra CH real vía compose (integración `GINAPSE_TEST_CH_URL` verde) + TEI real (bge-base-en-v1.5, 768d) con E2E CLI; healthcheck compose corregido a `127.0.0.1` (IPv6 rompía `localhost`) |
 | `hybrid.ts` (ClickHouse + ScyllaDB) | ❌ no portado | ScyllaStore (304 líneas TS) pendiente; comp compose `single-dc.yml` ya corregido (rutas de migraciones) |
 | `worker.ts` / `mcp-do.ts` | ⛔ N/A por diseño | Cloudflare Workers + DO siguen en TS |
 | `hono/` REST (23 rutas) | ⚠️ parcial | Go `internal/httpapi` expone 12 rutas `mem_*`; faltan ~11 |
 
 ## 3. Deuda técnica explícita
 
-- `internal/core/lifecycle.go:63` — TODO: *relation decay pass* (el TODO también existe en TS; no es regresión).
-- `internal/mcp/server.go:45` — `panic(err)` en arranque MCP; debería log + exit(1) limpio.
+- ~~`internal/core/lifecycle.go:63` — relation decay pass~~ ✅ Fase 25: implementado en `RunDecayJob` (factor 0.99/job, floor 0.01, campo `relations_decayed` en el resultado; test `TestRunDecayJobDecaysRelations`). TS sigue con su TODO (congelado).
+- ~~`internal/mcp/server.go:45` — `panic(err)`~~ ✅ Fase 25: `NewServer` devuelve `(*mcp.Server, error)`; `mustMarshalSchema`→`marshalSchema` sin panic; `main.go` y `httpapi` propagan (log + exit(1) en arranque).
 - Cobertura: `src/entrypoints/**` y adapters cloudflare excluidos por diseño; en Go los entrypoints CLI quedan cubiertos solo vía paridad, no tests unitarios directos.
 
 ## 4. Fase 7 — decision engine: integración pendiente (intencional)
@@ -49,11 +49,42 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
 ## 5. Roadmap post-paridad sugerido (orden)
 
 1. ~~Backends externos~~ ✅ Fases 8–9: Postgres+Qdrant y ClickHouse(+TEI) hechos.
+   ✅ Fase 10: DuckDB embebido (`GINAPSE_BACKEND=duckdb[-tei]`, build `-tags duckdb`,
+   archivo en `$DUCKDB_PATH` o `<dir-binario>/data/ginapse.duckdb`; store+vectores DOUBLE[]
+   en un archivo, FTS por LIKE tokenizado).
+   ✅ Fase 11: cache de decisiones LLM (`internal/llmcache`, sidecar JSON
+   `~<dir-binario>/data/llm_cache.json`, modos off|hash|semantic vía `GINAPSE_LLM_CACHE*`,
+   envuelve cualquier engine; guardrail session/redacted nunca se cachea) +
+   engine HTTP genérico `GINAPSE_DECISIONS=http` (`GINAPSE_DECIDE_URL/KEY/PATH`,
+   contrato `/v1/decide`) como alternativa a jev.
+   ✅ Default backend `duckdb` (scan O(n) en vectores; migrar a `clickhouse-tei`
+   con HNSW al pasar ~100k vectores — ver nota en go/README.md).
+   TEI solo si TEI_URL; TEI default port 8090,
+   tokenizer cache en <bin>/data vía GO_TOKENIZER en scripts/run.sh);
+   chdb pasa a opcional: requiere AVX2,
+   `buildRuntime` falla con error claro antes del SIGILL; `scripts/build.sh`
+   compila con `-tags duckdb` por defecto).
 2. Completar REST hono faltante en `internal/httpapi` (barato, cierra superficie pública).
-3. Fix `panic` en `mcp/server.go` + relation decay pass.
+3. ~~Fix `panic` en `mcp/server.go` + relation decay pass~~ ✅ Fase 25.
 4. Hybrid ClickHouse+ScyllaDB (`single-dc.yml`) — solo si hay despliegue real que lo pida.
 5. Integración del decision engine en 1–2 puntos (empezar por classify_ingest, el de
    menor riesgo) con gate de eval R@k/P@k antes de tocar re-ranking.
+
+## 5b. Benchmark LoCoMo (Fase 25) ✅ harness + CI
+- `go/internal/eval/locomo.go`: `LoadLoCoMo` / `IngestLoCoMo` (turnos con ID
+  `<sample>_<dia_id>`, embeddings reales vía embedder, ingest paralelo ×8) /
+  `RunLoCoMo` → R@1/R@50/R@200/MRR/P@50 sobre `EvaluateRetrieval` (mismo hybrid
+  que `mem_search`). CLI: `ginapse eval-locomo --data locomo10.json [--samples N] [--skip N] [--k 200]`.
+- Fix durante el bench: `internal/clickhouse` — `hasToken` fallaba con needles
+  con separadores (puntuación unicode); ahora los términos se limpian a
+  letras/números.
+- CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
+  ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
+  `locomo10.json`, corre el benchmark y sube el JSON como artifact
+  `locomo-report`. Local en CPU el ingest tarda ~13 min/muestra (TEI tarda
+  ~12 s por batch con textos largos) → el workflow es la vía recomendada.
+- Microbenchmarks Go: `go/internal/core/bench_test.go` (Search FTS/all,
+  MemSearchFlat, HybridV4, RunDecayJob, MemSave, EvaluateRetrieval).
 
 ## 6. No es trabajo pendiente
 

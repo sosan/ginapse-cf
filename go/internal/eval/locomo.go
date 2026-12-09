@@ -11,7 +11,12 @@ package eval
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -147,13 +152,65 @@ func IngestLoCoMo(c *core.GinapseCore, s LoCoMoSample) (int, map[string]string, 
 
 // LoCoMoReport — métricas agregadas estilo Engram (N preguntas con evidencia).
 type LoCoMoReport struct {
-	N        int     `json:"n"`
-	R1       float64 `json:"r_at_1"`
-	R50      float64 `json:"r_at_50"`
-	R200     float64 `json:"r_at_200"`
-	MRR      float64 `json:"mrr"`
-	P50      float64 `json:"p_at_50"`
-	Ingested int     `json:"ingested_turns"`
+	N        int          `json:"n"`
+	R1       float64      `json:"r_at_1"`
+	R50      float64      `json:"r_at_50"`
+	R200     float64      `json:"r_at_200"`
+	MRR      float64      `json:"mrr"`
+	P50      float64      `json:"p_at_50"`
+	Ingested int          `json:"ingested_turns"`
+	Memory   MemoryReport `json:"memory"`
+}
+
+// MemoryReport — uso de RAM durante el benchmark: heap/sys del proceso Go y,
+// si CLICKHOUSE_URL está seteado, memoria trackeada de CH y bytes en disco de
+// las tablas (system.parts).
+type MemoryReport struct {
+	GoHeapAllocMB float64 `json:"go_heap_alloc_mb"`
+	GoSysMB       float64 `json:"go_sys_mb"`
+	CHMemoryMB    float64 `json:"clickhouse_memory_mb,omitempty"`
+	CHPartsMB     float64 `json:"clickhouse_parts_mb,omitempty"`
+}
+
+func collectMemory() MemoryReport {
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	rep := MemoryReport{
+		GoHeapAllocMB: float64(m.HeapAlloc) / 1e6,
+		GoSysMB:       float64(m.Sys) / 1e6,
+	}
+	chURL := strings.TrimSpace(os.Getenv("CLICKHOUSE_URL"))
+	if chURL == "" {
+		return rep
+	}
+	q := func(query string) (float64, bool) {
+		req, err := http.NewRequest("GET", strings.TrimRight(chURL, "/")+"/?query="+url.QueryEscape(query), nil)
+		if err != nil {
+			return 0, false
+		}
+		req.SetBasicAuth(os.Getenv("CLICKHOUSE_USER"), os.Getenv("CLICKHOUSE_PASSWORD"))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return 0, false
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		if resp.StatusCode != 200 {
+			return 0, false
+		}
+		v, err := strconv.ParseFloat(strings.TrimSpace(string(body)), 64)
+		if err != nil {
+			return 0, false
+		}
+		return v, true
+	}
+	if v, ok := q("SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'"); ok {
+		rep.CHMemoryMB = v / 1e6
+	}
+	if v, ok := q("SELECT sum(bytes_on_disk) FROM system.parts WHERE active"); ok {
+		rep.CHPartsMB = v / 1e6
+	}
+	return rep
 }
 
 // RunLoCoMo — ingest + eval. k debe ser ≥ 200 para cubrir R@200.
@@ -243,5 +300,8 @@ func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bo
 		rep.MRR = mrr / n
 		rep.P50 = p50 / n
 	}
+	rep.Memory = collectMemory()
+	fmt.Fprintf(os.Stderr, "[locomo] memoria: go heap=%.1fMB sys=%.1fMB ch=%.1fMB parts=%.1fMB\n",
+		rep.Memory.GoHeapAllocMB, rep.Memory.GoSysMB, rep.Memory.CHMemoryMB, rep.Memory.CHPartsMB)
 	return rep, nil
 }

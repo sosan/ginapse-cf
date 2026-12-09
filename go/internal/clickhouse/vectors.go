@@ -73,12 +73,12 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 	if topK <= 0 || len(embedding) != s.dims {
 		return []core.VectorMatch{}, nil
 	}
-	literal, err := s.vectorLiteral(embedding)
+	expr, vecHex, err := s.vectorLiteral(embedding)
 	if err != nil {
 		return nil, err
 	}
-	distance := fmt.Sprintf("1 - cosineDistance(vector, %s::Array(Float32))", literal)
-	params := map[string]string{"k": fmt.Sprint(topK)}
+	distance := fmt.Sprintf("1 - cosineDistance(vector, %s)", expr)
+	params := map[string]string{"k": fmt.Sprint(topK), "vec": vecHex}
 	var query string
 	if s.ann {
 		// Con índice HNSW: ORDER BY sobre la función de distancia del índice
@@ -90,7 +90,7 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 			query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
 			params["threshold"] = fmt.Sprintf("%g", threshold)
 		}
-		query += " ORDER BY cosineDistance(vector, " + literal + "::Array(Float32)) ASC LIMIT {k:UInt64}"
+		query += " ORDER BY cosineDistance(vector, " + expr + ") ASC LIMIT {k:UInt64}"
 	} else {
 		// Sin índice ANN: scan exacto. GROUP BY obs_id with argMax(...,
 		// updated_at): ReplacingMergeTree rows from before a merge (or a

@@ -13,8 +13,11 @@ package clickhouse
 
 import (
 	"context"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -243,21 +246,9 @@ func (s *Store) EnsureSchema() error {
 		// are correct and version-portable; enable the ANN index out of band
 		// (see migrations/other-engines/clickhouse.sql) on deployments that
 		// want it.
-		statements = append(statements,
-			fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
-			(
-				obs_id String,
-				project LowCardinality(String) DEFAULT '',
-				content_hash String DEFAULT '',
-				model String DEFAULT '',
-				vector Array(Float32),
-				updated_at Int64 DEFAULT 0,
-				INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
-			)
-			ENGINE = ReplacingMergeTree(updated_at)
-			ORDER BY obs_id
-			SETTINGS index_granularity = 512`, level),
-		)
+		if err := s.createVectorTable(level); err != nil {
+			return err
+		}
 	}
 	// Índice ANN HNSW nativo (CH >= 25.8) cuando las dims son fijas: el query
 	// vectorial pasa a ORDER BY cosineDistance LIMIT k sin GROUP BY y CH usa
@@ -510,28 +501,46 @@ func int64PtrOrNil(v int64) *int64 {
 	return &v
 }
 
-func floatLiteral(value float64) (string, error) {
+func floatBits(value float64) (uint32, error) {
 	if value != value || value > 3.4028235e38 || value < -3.4028235e38 {
-		return "", fmt.Errorf("clickhouse: non-finite or out-of-range vector value")
+		return 0, fmt.Errorf("clickhouse: non-finite or out-of-range vector value")
 	}
-	return strconv.FormatFloat(value, 'g', -1, 64), nil
+	return math.Float32bits(float32(value)), nil
 }
 
-func (s *Store) vectorLiteral(embedding []float64) (string, error) {
-	var b strings.Builder
-	b.WriteByte('[')
+// vectorLiteral — el vector viaja como binario (hex de float32 LE) y se
+// reinterpreta en CH: reinterpret(unhex(...), 'Array(Float32)'). Evita
+// parsear ~5KB de texto por query con vectores de 768 dims.
+func (s *Store) vectorLiteral(embedding []float64) (string, string, error) {
+	buf := make([]byte, 2*len(embedding))
 	for i, value := range embedding {
-		literal, err := floatLiteral(value)
+		bits, err := floatBits(value)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
-		if i > 0 {
-			b.WriteByte(',')
-		}
-		b.WriteString(literal)
+		binary.LittleEndian.PutUint16(buf[2*i:], uint16(bits>>16))
 	}
-	b.WriteByte(']')
-	return b.String(), nil
+	hex := hex.EncodeToString(buf)
+	return "reinterpret(unhex({vec:String}), 'Array(BFloat16)')", hex, nil
+}
+
+// createVectorTable — tabla de vectores por nivel (BFloat16: mitad de memoria
+// que Float32; en dev las tablas viejas con otro tipo se dropean, ver
+// ensureANNIndexes).
+func (s *Store) createVectorTable(level string) error {
+	return s.exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
+		(
+			obs_id String,
+			project LowCardinality(String) DEFAULT '',
+			content_hash String DEFAULT '',
+			model String DEFAULT '',
+			vector Array(BFloat16),
+			updated_at Int64 DEFAULT 0,
+			INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
+		)
+		ENGINE = ReplacingMergeTree(updated_at)
+		ORDER BY obs_id
+		SETTINGS index_granularity = 512`, level), nil)
 }
 
 // ensureANNIndexes — crea el índice vector_similarity('hnsw') en cada tabla
@@ -544,6 +553,22 @@ func (s *Store) ensureANNIndexes() error {
 	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
 		table := vectorTables[level]
+		// Dev: si la columna vector no es Array(BFloat16) (install viejo con
+		// Float32), dropear y recrear la tabla (datos disposable en dev).
+		colRows, err := s.selectMaps(
+			"SELECT type AS data_type FROM system.columns WHERE database = {db:String} AND table = {t:String} AND name = 'vector'",
+			map[string]string{"db": s.database, "t": table})
+		if err != nil {
+			return err
+		}
+		if len(colRows) > 0 && toString(colRows[0]["data_type"]) != "Array(BFloat16)" {
+			if err := s.exec("DROP TABLE "+table, nil); err != nil {
+				return err
+			}
+			if err := s.createVectorTable(level); err != nil {
+				return err
+			}
+		}
 		// system.indexes no existe en CH 25.8: los índices secundarios viven
 		// en el create_table_query de system.tables.
 		rows, err := s.selectMaps(

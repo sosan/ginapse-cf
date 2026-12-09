@@ -119,13 +119,14 @@ func IngestLoCoMo(c *core.GinapseCore, s LoCoMoSample) (int, map[string]string, 
 			defer func() { <-sem }()
 			tk := j.session + "/" + j.turn.DiaID // único por turno; room = session_N
 			res, err := c.MemSave(core.MemSaveInput{
-				Title:    j.turn.DiaID + " " + j.turn.Speaker,
-				Type:     "learning",
-				Content:  j.turn.Text,
-				TopicKey: &tk,
-				Scope:    "project",
-				Project:  proj,
-				Privacy:  "local",
+				Title:     j.turn.DiaID + " " + j.turn.Speaker,
+				Type:      "learning",
+				Content:   j.turn.Text,
+				TopicKey:  &tk,
+				Scope:     "project",
+				Project:   proj,
+				SessionID: j.session, // session_N del dataset
+				Privacy:   "local",
 			})
 			if err != nil {
 				errCh <- err

@@ -64,6 +64,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Prepare TMPDIR (go build cache; el runner no lo crea solo)
+        run: mkdir -p "$TMPDIR"
+
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26'
@@ -77,9 +80,7 @@ jobs:
 
       - name: Build ginapse (slim, ClickHouse vía HTTP)
         working-directory: go
-        run: |
-          mkdir -p "$TMPDIR"
-          go build -o /home/runner/ginapse ./cmd/ginapse
+        run: go build -o /home/runner/ginapse ./cmd/ginapse
 
       - name: Download LoCoMo dataset
         run: |

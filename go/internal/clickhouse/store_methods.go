@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"unicode"
 
 	"strings"
 	"time"
@@ -22,7 +23,7 @@ var obsColumns = []string{
 	"duplicate_count", "revision_count", "last_seen_at", "deleted_at",
 	"created_at", "updated_at", "saliency", "pinned", "relation_degree",
 	"contradiction_count", "project_centrality", "evidence_count",
-	"merged_from", "superseded_by",
+	"merged_from", "superseded_by", "parent_id",
 }
 
 var sessionColumns = []string{
@@ -61,6 +62,7 @@ func obsToMap(o core.Observation) map[string]any {
 		"relation_degree": o.RelationDegree, "contradiction_count": o.ContradictionCount,
 		"project_centrality": o.ProjectCentrality, "evidence_count": o.EvidenceCount,
 		"merged_from": "", "superseded_by": derefString(o.SupersededBy),
+		"parent_id": derefString(o.ParentID),
 	}
 }
 
@@ -99,6 +101,7 @@ func mapToObs(row map[string]any) core.Observation {
 		LastAccessed:       toInt64(row["last_accessed"]),
 		ArchivedAt:         int64PtrOrNil(toInt64(row["archived_at"])),
 		SupersededBy:       strPtrOrNil(toString(row["superseded_by"])),
+		ParentID:           strPtrOrNil(toString(row["parent_id"])),
 		DuplicateCnt:       toInt64(row["duplicate_count"]),
 		RevisionCnt:        toInt64(row["revision_count"]),
 		LastSeenAt:         int64PtrOrNil(toInt64(row["last_seen_at"])),
@@ -245,6 +248,22 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 	if len(terms) == 1 && terms[0] == "*" {
 		terms = nil
 	}
+	// hasToken falla con needles que contengan separadores/whitespace
+	// (p. ej. puntuación unicode de las preguntas LoCoMo): dejar solo
+	// letras y números en cada término.
+	clean := terms[:0]
+	for _, t := range terms {
+		t = strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsNumber(r) {
+				return r
+			}
+			return -1
+		}, t)
+		if t != "" {
+			clean = append(clean, t)
+		}
+	}
+	terms = clean
 	conditions := []string{"deleted_at = 0"}
 	params := map[string]string{"limit": fmt.Sprint(limit)}
 
@@ -258,6 +277,18 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 	if opts.Since > 0 {
 		conditions = append(conditions, "created_at >= {since:Int64}")
 		params["since"] = fmt.Sprint(opts.Since)
+	}
+	if opts.Room != nil && *opts.Room != "" {
+		conditions = append(conditions, "room = {room:String}")
+		params["room"] = *opts.Room
+	}
+	if opts.Agent != nil && *opts.Agent != "" {
+		conditions = append(conditions, "agent = {agent:String}")
+		params["agent"] = *opts.Agent
+	}
+	if opts.TopicKey != nil && *opts.TopicKey != "" {
+		conditions = append(conditions, "topic_key = {topic_key:String}")
+		params["topic_key"] = *opts.TopicKey
 	}
 
 	scoreParts := make([]string, 0, len(terms))

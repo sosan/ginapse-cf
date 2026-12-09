@@ -6,7 +6,6 @@ import (
 	"strconv"
 
 	core "ginapse-go/internal/core"
-	"ginapse-go/internal/decision"
 	embedderpkg "ginapse-go/internal/embedder"
 	"ginapse-go/internal/sched"
 	"ginapse-go/internal/workingmem"
@@ -19,7 +18,7 @@ import (
 //
 //	CLICKHOUSE_URL=http://localhost:8123 CLICKHOUSE_DB=ginapse \
 //	CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
-//	TEI_URL=http://localhost:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+//	TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
 //	  ginapse serve --backend clickhouse-tei
 //
 // With forceTEI the TEI server is mandatory (health check fails fast, like the
@@ -78,7 +77,7 @@ func buildClickHouseRuntime(forceTEI bool) (*backendRuntime, error) {
 	asched := sched.NewAsync()
 	wm := workingmem.New()
 	c := core.NewGinapseCore(ch, ch.Vectors(), embedder, asched, wm)
-	c.SetDecisionEngine(decision.NewFromEnv())
+	c.SetDecisionEngine(buildDecisionEngine(embedder))
 	fmt.Fprintf(os.Stderr, "[ginapse-go] clickhouse backend: %s/%s (%dd, %s)\n",
 		os.Getenv("CLICKHOUSE_URL"), os.Getenv("CLICKHOUSE_DB"), dims, embedder.ModelID())
 	return &backendRuntime{

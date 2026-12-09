@@ -7,6 +7,7 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"fmt"
 	"os"
@@ -51,7 +52,7 @@ func runSearch(args []string, c *core.GinapseCore) error {
 	}
 	input := core.MemSearchInput{
 		Query:         strings.Join(rest, " "),
-		Project:       strPtr(*project),
+		Project:       projectOrDetect(*project),
 		Limit:         *limit,
 		Detail:        *detail,
 		ExpandEpisode: !*flat,
@@ -72,7 +73,7 @@ func runStats(args []string, c *core.GinapseCore) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	res, err := c.MemStats(strPtr(*project))
+	res, err := c.MemStats(projectOrDetect(*project))
 	if err != nil {
 		return err
 	}
@@ -214,6 +215,52 @@ func runEnrich(args []string, c *core.GinapseCore) error {
 // runEval — ginapse eval [project]: port of src/eval/index.ts runEvalCLI —
 // R@5/R@10 for fts5_only, semantic, hybrid_v4 over a dataset generated from
 // the store's own observations.
+// runEvalLoCoMo — benchmark LoCoMo público: ginapse eval-locomo --data locomo10.json
+func runEvalLoCoMo(args []string, c *core.GinapseCore) error {
+	data := ""
+	maxSamples := 0
+	skip := 0
+	k := 200
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--data" && i+1 < len(args) {
+			data = args[i+1]
+			i++
+		}
+		if args[i] == "--samples" && i+1 < len(args) {
+			fmt.Sscanf(args[i+1], "%d", &maxSamples)
+			i++
+		}
+		if args[i] == "--skip" && i+1 < len(args) {
+			fmt.Sscanf(args[i+1], "%d", &skip)
+			i++
+		}
+		if args[i] == "--k" && i+1 < len(args) {
+			fmt.Sscanf(args[i+1], "%d", &k)
+			i++
+		}
+	}
+	if data == "" {
+		return fmt.Errorf("uso: ginapse eval-locomo --data <locomo10.json> [--samples N] [--skip N] [--k 200]")
+	}
+	samples, err := eval.LoadLoCoMo(data)
+	if err != nil {
+		return err
+	}
+	if skip > 0 && skip < len(samples) {
+		samples = samples[skip:]
+	}
+	if maxSamples > 0 && maxSamples < len(samples) {
+		samples = samples[:maxSamples]
+	}
+	rep, err := eval.RunLoCoMo(c, samples, k)
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(rep, "", "  ")
+	fmt.Println(string(b))
+	return nil
+}
+
 func runEval(args []string, c *core.GinapseCore) error {
 	project := ""
 	if len(args) > 0 {
@@ -489,6 +536,71 @@ func strPtr(s string) *string {
 		return nil
 	}
 	return &s
+}
+
+// projectOrDetect — Fase 12/25: --project vacío → auto-detect (GINAPSE_PROJECT,
+// git remote del repo que contiene el cwd, o basename del cwd).
+func projectOrDetect(s string) *string {
+	if s == "" {
+		cwd, _ := os.Getwd()
+		p := core.DetectProject(cwd)
+		return &p
+	}
+	return &s
+}
+
+// runMergeProject — ginapse merge-project --from a --to b (Engram PR #1113).
+func runMergeProject(args []string, c *core.GinapseCore) error {
+	fs := flag.NewFlagSet("merge-project", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	from := fs.String("from", "", "proyecto origen")
+	to := fs.String("to", "", "proyecto destino")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *from == "" || *to == "" {
+		return fmt.Errorf("usage: ginapse merge-project --from a --to b")
+	}
+	res, err := c.MergeProject(*from, *to)
+	if err != nil {
+		return err
+	}
+	jsOut(res)
+	return nil
+}
+
+// runGitSync — ginapse gitsync export|import [--project p] [--dir .]
+// Export/import memoria de proyecto a <dir>/.ginapse/ (commiteable, estilo git).
+func runGitSync(args []string, c *core.GinapseCore) error {
+	fs := flag.NewFlagSet("gitsync", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	project := fs.String("project", "", "project (vacío → auto-detect)")
+	dir := fs.String("dir", ".", "repo root donde crear .ginapse/")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	rest := fs.Args()
+	if len(rest) == 0 {
+		return fmt.Errorf("usage: ginapse gitsync export|import [--project p] [--dir .]")
+	}
+	p := *projectOrDetect(*project)
+	switch rest[0] {
+	case "export":
+		res, err := c.ExportProject(p, *dir)
+		if err != nil {
+			return err
+		}
+		jsOut(res)
+	case "import":
+		res, err := c.ImportProject(*dir, p)
+		if err != nil {
+			return err
+		}
+		jsOut(res)
+	default:
+		return fmt.Errorf("gitsync: comando desconocido %q (export|import)", rest[0])
+	}
+	return nil
 }
 
 func intPtr(n int64) *int64 { return &n }

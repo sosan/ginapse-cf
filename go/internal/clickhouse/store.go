@@ -96,7 +96,7 @@ func (s *Store) EnsureSchema() error {
 			topic_key       String DEFAULT '',
 			scope           LowCardinality(String) DEFAULT 'project',
 			project         LowCardinality(String),
-			room            String DEFAULT '',
+			room            LowCardinality(String) DEFAULT '', -- LC solo en installs nuevos: en CH 25.8 no se puede MODIFY una columna con índice (idx_obs_room)
 			session_id      String,
 			agent           LowCardinality(String) DEFAULT '',
 			prompt_context  String DEFAULT '' CODEC(ZSTD(3)),
@@ -120,6 +120,7 @@ func (s *Store) EnsureSchema() error {
 			evidence_count  UInt32 DEFAULT 1,
 			merged_from     String DEFAULT '',
 			superseded_by   String DEFAULT '',
+			parent_id       String DEFAULT '',
 			CONSTRAINT chk_type    CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale'),
 			CONSTRAINT chk_scope   CHECK scope IN ('project','personal'),
 			CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted'),
@@ -132,7 +133,12 @@ func (s *Store) EnsureSchema() error {
 			INDEX idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_hash content_hash TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_topic topic_key TYPE bloom_filter(0.01) GRANULARITY 1,
-			INDEX idx_obs_room room TYPE bloom_filter(0.01) GRANULARITY 1
+			INDEX idx_obs_room room TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_parent parent_id TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_agent agent TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_privacy privacy TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_obs_superseded superseded_by TYPE bloom_filter(0.01) GRANULARITY 1,
+			INDEX idx_strength strength TYPE minmax GRANULARITY 1
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
 		PRIMARY KEY (project, id)
@@ -262,6 +268,18 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS evidence_count UInt32 DEFAULT 1",
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS merged_from String DEFAULT ''",
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS superseded_by String DEFAULT ''",
+		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS parent_id String DEFAULT ''",
+		// schema-pk-prioritize-filters: created_at al ORDER BY (ver CREATE arriba)
+		// NOTA (schema-pk-prioritize-filters): el ORDER BY ideal sería
+		// (project, created_at, id), pero en CH 25.8 PRIMARY KEY es inmutable
+		// y debe ser prefix del ORDER BY → no se puede migrar en vivo.
+		// created_at queda cubierto por el skip index minmax idx_created.
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_strength strength TYPE minmax GRANULARITY 1",
+		// Fase 12/25 — índices para parent-child, filtros agent/privacy y superseded
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_parent parent_id TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_agent agent TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_privacy privacy TYPE bloom_filter(0.01) GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_superseded superseded_by TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64 DEFAULT 0",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed String DEFAULT '[]'",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id String DEFAULT ''",

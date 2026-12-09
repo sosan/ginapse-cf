@@ -7,7 +7,6 @@ import (
 
 	"ginapse-go/internal/chdb"
 	core "ginapse-go/internal/core"
-	"ginapse-go/internal/decision"
 	embedderpkg "ginapse-go/internal/embedder"
 	"ginapse-go/internal/sched"
 	"ginapse-go/internal/workingmem"
@@ -65,7 +64,7 @@ func buildChdbRuntime(forceTEI bool) (*backendRuntime, error) {
 	asched := sched.NewAsync()
 	wm := workingmem.New()
 	c := core.NewGinapseCore(st, st.Vectors(), embedder, asched, wm)
-	c.SetDecisionEngine(decision.NewFromEnv())
+	c.SetDecisionEngine(buildDecisionEngine(embedder))
 	fmt.Fprintf(os.Stderr, "[ginapse-go] chdb backend (embedded ClickHouse): %s db=%s (%dd, %s)\n",
 		chdb.DefaultPath(), os.Getenv("CHDB_DB"), dims, embedder.ModelID())
 	return &backendRuntime{

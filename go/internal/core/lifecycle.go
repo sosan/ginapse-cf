@@ -17,7 +17,13 @@ type DecayJobResult struct {
 	Updated  int64 `json:"updated"`
 	Archived int64 `json:"archived"`
 	Skipped  int64 `json:"skipped"`
+	// RelationsDecayed — Fase 25: relation decay pass (antes TODO; decae más
+	// lento que las observaciones: factor fijo por job).
+	RelationsDecayed int64 `json:"relations_decayed"`
 }
+
+// RelationDecayFactor — las relaciones decaen más lento que las obs (0.99/job).
+const RelationDecayFactor = 0.99
 
 // RunDecayJob — TS runDecayJob: recompute Ebbinghaus strength for every
 // observation below the 0.5 threshold; archive those under the type's
@@ -59,8 +65,30 @@ func (c *GinapseCore) RunDecayJob() (DecayJobResult, error) {
 		}
 	}
 
-	// Relations also decay (slower)
-	// TODO: relation decay pass (TODO in TS too)
+	// Relation decay pass: las relaciones de las obs débiles decaen más
+	// lento (factor fijo por job) vía UpdateRelationStrength.
+	for _, obs := range weak {
+		rels, err := c.store.GetRelations(obs.ID)
+		if err != nil {
+			return res, err
+		}
+		for _, r := range rels {
+			newStrength := r.Strength * RelationDecayFactor
+			if newStrength < 0.01 {
+				newStrength = 0.01 // floor: nunca a cero, la relación sigue existiendo
+			}
+			var src, dst string
+			if r.SourceID == obs.ID {
+				src, dst = r.SourceID, r.TargetID
+			} else {
+				src, dst = r.TargetID, r.SourceID
+			}
+			if err := c.store.UpdateRelationStrength(src, dst, newStrength); err != nil {
+				return res, err
+			}
+			res.RelationsDecayed++
+		}
+	}
 
 	return res, nil
 }

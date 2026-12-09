@@ -90,6 +90,34 @@ func TestRunDecayJobDecaysAndArchives(t *testing.T) {
 	}
 }
 
+func TestRunDecayJobDecaysRelations(t *testing.T) {
+	c, st := newLifecycleCore(t)
+	now := time.Now().UnixMilli()
+	old := now - 30*24*60*60*1000
+	makeWeak(t, st, "rel-src", "discovery", old, false)
+	makeWeak(t, st, "rel-dst", "discovery", old, false)
+	if err := st.SaveRelation(core.Relation{
+		SourceID: "rel-src", TargetID: "rel-dst", Type: "related",
+		Strength: 1.0, Evidence: "test", CreatedAt: old, Provenance: "USER", Confidence: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := c.RunDecayJob()
+	if err != nil {
+		t.Fatalf("RunDecayJob: %v", err)
+	}
+	if res.RelationsDecayed == 0 {
+		t.Fatalf("relations_decayed = 0, result %+v", res)
+	}
+	rels, err := st.GetRelations("rel-src")
+	if err != nil || len(rels) == 0 {
+		t.Fatalf("GetRelations: %v %d", err, len(rels))
+	}
+	if rels[0].Strength >= 1.0 || rels[0].Strength < core.RelationDecayFactor-1e-9 {
+		t.Fatalf("relation strength = %f, want ~%f", rels[0].Strength, core.RelationDecayFactor)
+	}
+}
+
 // Pinned observations never reach the job: the archivable view filters
 // pinned = 0 — same net effect as the TS prod path (and TS local crashes at
 // getWeak before it could ever observe pinned rows).

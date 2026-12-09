@@ -378,6 +378,7 @@ func (c *GinapseCore) MemSearchFlat(input MemSearchInput) ([]CompactResult, erro
 	scored, err := HybridV4(HybridV4Input{
 		Query: input.Query, QueryEmbedding: queryEmbedding, Project: input.Project,
 		Store: c.store, Vectors: c.vectors, Now: timeNowMs, Limit: int(orDefaultInt64(input.Limit, 10)),
+		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 	})
 	if err != nil {
 		return nil, err
@@ -387,7 +388,12 @@ func (c *GinapseCore) MemSearchFlat(input MemSearchInput) ([]CompactResult, erro
 		if input.Room != nil && (r.Obs.Room == nil || *r.Obs.Room != *input.Room) {
 			continue
 		}
-		out = append(out, c.formatCompact(r.Obs, orDefault(input.Detail, "L1"), formatOpts{score: r.Score}))
+		cr := c.formatCompact(r.Obs, orDefault(input.Detail, "L1"), formatOpts{score: r.Score})
+		if r.Obs.ParentID != nil {
+			// Fase 12 — citation: a chunk hit points at its parent document.
+			cr.Sources = append(append([]string{}, r.Sources...), "parent:"+*r.Obs.ParentID)
+		}
+		out = append(out, cr)
 	}
 	return out, nil
 }
@@ -433,6 +439,7 @@ func (c *GinapseCore) searchSingleQuery(query string, input MemSearchInput) ([]s
 	return hybridResultsToItems(HybridV4(HybridV4Input{
 		Query: query, QueryEmbedding: queryEmbedding, Project: input.Project,
 		Store: c.store, Vectors: c.vectors, Limit: int(orDefaultInt64(input.Limit, 10)),
+		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 	}))
 }
 
@@ -630,6 +637,7 @@ func (c *GinapseCore) formatCompact(obs Observation, detail string, opts formatO
 		Score:     opts.score,
 		Strength:  obs.Strength,
 		CreatedAt: obs.CreatedAt,
+		ParentID:  obs.ParentID,
 	}
 
 	if detail == "L0" {

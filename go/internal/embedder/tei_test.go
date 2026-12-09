@@ -160,7 +160,7 @@ func TestTEIDefaultsFromEnvironment(t *testing.T) {
 	t.Setenv("GINAPSE_TEI_URL", "")
 	t.Setenv("TEI_DIMS", "")
 	tei := NewTEI()
-	if tei.URL != "http://localhost:8080" || tei.Dims() != 768 || tei.ModelID() != "tei/BAAI/bge-base-en-v1.5" {
+	if tei.URL != "http://localhost:8091" || tei.Dims() != 768 || tei.ModelID() != "tei/BAAI/bge-base-en-v1.5" {
 		t.Fatalf("defaults: url=%s dims=%d model=%s", tei.URL, tei.Dims(), tei.ModelID())
 	}
 }

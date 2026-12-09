@@ -11,7 +11,7 @@
 //     over common system locations (the system package ships versioned
 //     sonames like libonnxruntime.so.1.23, which the Go binding can't find).
 //  2. Model files — cache dir (GINAPSE_MODELS_DIR, default
-//     ~/.ginapse/models/fast-bge-small-en-v1.5). fastembed-go's own download
+//     <dir-of-binary>/data/models/fast-bge-small-en-v1.5). fastembed-go's own download
 //     URL (storage.googleapis.com/qdrant-fastembed) is dead (403), so we
 //     fetch the files from HuggingFace on first run.
 package embedder
@@ -27,6 +27,7 @@ import (
 	"time"
 
 	fe "github.com/anush008/fastembed-go"
+	tk "github.com/sugarme/tokenizer"
 
 	core "ginapse-go/internal/core"
 )
@@ -68,6 +69,12 @@ func NewFastEmbed() (*FastEmbed, error) {
 	if err := ensureOnnxLib(); err != nil {
 		return nil, err
 	}
+	// sugarme/tokenizer caches under $HOME/.cache/tokenizer via a package init
+	// (env GO_TOKENIZER is read too late); reassign the exported var so the
+	// tokenizer cache also lives next to the binary.
+	if os.Getenv("GO_TOKENIZER") == "" {
+		tk.CachedDir = filepath.Join(exeDataDir(), "data", "cache", "tokenizer")
+	}
 	cacheDir, err := ensureModelFiles()
 	if err != nil {
 		return nil, err
@@ -81,6 +88,17 @@ func NewFastEmbed() (*FastEmbed, error) {
 		return nil, err
 	}
 	return &FastEmbed{emb: emb}, nil
+}
+
+// exeDataDir — directory of the running binary (symlinks resolved).
+func exeDataDir() string {
+	if exe, err := os.Executable(); err == nil {
+		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+			exe = resolved
+		}
+		return filepath.Dir(exe)
+	}
+	return "."
 }
 
 func boolPtr(b bool) *bool { return &b }
@@ -162,11 +180,12 @@ func ensureOnnxLib() error {
 
 // ensureModelFiles — download from HuggingFace into the cache dir on first
 // run; returns the cache dir fastembed-go expects (the parent).
+// Default base: <dir-of-binary>/data/models (override GINAPSE_MODELS_DIR) —
+// everything the binary caches lives next to the binary, not in $HOME.
 func ensureModelFiles() (string, error) {
 	base := os.Getenv("GINAPSE_MODELS_DIR")
 	if base == "" {
-		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, ".ginapse", "models")
+		base = filepath.Join(exeDataDir(), "data", "models")
 	}
 	modelDir := filepath.Join(base, feModelName)
 	if err := os.MkdirAll(modelDir, 0o755); err != nil {

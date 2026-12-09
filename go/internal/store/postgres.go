@@ -51,12 +51,12 @@ func pgNow() int64 { return time.Now().UnixMilli() }
 // pgObservationScanner maps by column name so SELECT * tolerates generated and
 // migration-added columns without exposing them in the core JSON contract.
 type pgObservationScanner struct {
-	o                                                                        core.Observation
-	verbatim, topicKey, room, agent, promptContext, supersededBy, mergedFrom sql.NullString
-	archivedAt, lastSeenAt, deletedAt                                        sql.NullInt64
-	saliency, projectCentrality                                              sql.NullFloat64
-	relationDegree, contradictionCount, evidenceCount                        sql.NullInt64
-	pinned                                                                   sql.NullBool
+	o                                                                                  core.Observation
+	verbatim, topicKey, room, agent, promptContext, supersededBy, mergedFrom, parentID sql.NullString
+	archivedAt, lastSeenAt, deletedAt                                                  sql.NullInt64
+	saliency, projectCentrality                                                        sql.NullFloat64
+	relationDegree, contradictionCount, evidenceCount                                  sql.NullInt64
+	pinned                                                                             sql.NullBool
 }
 
 func (sc *pgObservationScanner) destinations(cols []string) []any {
@@ -68,6 +68,7 @@ func (sc *pgObservationScanner) destinations(cols []string) []any {
 		"content_hash": &sc.o.ContentHash, "strength": &sc.o.Strength,
 		"access_count": &sc.o.AccessCount, "last_accessed": &sc.o.LastAccessed,
 		"archived_at": &sc.archivedAt, "superseded_by": &sc.supersededBy,
+		"parent_id":       &sc.parentID,
 		"duplicate_count": &sc.o.DuplicateCnt, "revision_count": &sc.o.RevisionCnt,
 		"last_seen_at": &sc.lastSeenAt, "deleted_at": &sc.deletedAt,
 		"created_at": &sc.o.CreatedAt, "updated_at": &sc.o.UpdatedAt,
@@ -95,6 +96,7 @@ func (sc *pgObservationScanner) observation() core.Observation {
 	sc.o.Agent = nullStr(sc.agent)
 	sc.o.PromptContext = nullStr(sc.promptContext)
 	sc.o.SupersededBy = nullStr(sc.supersededBy)
+	sc.o.ParentID = nullStr(sc.parentID)
 	if sc.archivedAt.Valid {
 		sc.o.ArchivedAt = &sc.archivedAt.Int64
 	}
@@ -222,15 +224,15 @@ func (s *PostgresStore) Save(o core.Observation) (core.SaveResult, error) {
 		agent, prompt_context, privacy, content_hash, strength, access_count, last_accessed,
 		archived_at, saliency, pinned, relation_degree, contradiction_count, project_centrality,
 		evidence_count, merged_from, duplicate_count, revision_count, last_seen_at, deleted_at,
-		created_at, updated_at
+		created_at, updated_at, parent_id
 	) VALUES (
 		$1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,
-		$25,$26,$27,$28,$29,$30,$31
+		$25,$26,$27,$28,$29,$30,$31,$32
 	)`, o.ID, o.Title, o.Type, o.Content, o.Verbatim, pgEmptyAsNull(o.TopicKey), o.Scope, o.Project,
 		o.Room, o.SessionID, o.Agent, o.PromptContext, o.Privacy, o.ContentHash, o.Strength,
 		o.AccessCount, o.LastAccessed, o.ArchivedAt, o.Saliency, o.Pinned, o.RelationDegree,
 		o.ContradictionCount, o.ProjectCentrality, o.EvidenceCount, nil, o.DuplicateCnt,
-		o.RevisionCnt, o.LastSeenAt, o.DeletedAt, o.CreatedAt, o.UpdatedAt)
+		o.RevisionCnt, o.LastSeenAt, o.DeletedAt, o.CreatedAt, o.UpdatedAt, pgEmptyAsNull(o.ParentID))
 	if err != nil {
 		return core.SaveResult{}, err
 	}
@@ -291,6 +293,19 @@ func (s *PostgresStore) Search(query string, opts core.SearchOpts) ([]core.Searc
 		args = append(args, opts.Since)
 		conditions = append(conditions, fmt.Sprintf("o.created_at >= $%d", len(args)))
 	}
+
+	if opts.Room != nil {
+		args = append(args, *opts.Room)
+		conditions = append(conditions, fmt.Sprintf("o.room = $%d", len(args)))
+	}
+	if opts.Agent != nil {
+		args = append(args, *opts.Agent)
+		conditions = append(conditions, fmt.Sprintf("o.agent = $%d", len(args)))
+	}
+	if opts.TopicKey != nil {
+		args = append(args, *opts.TopicKey)
+		conditions = append(conditions, fmt.Sprintf("o.topic_key = $%d", len(args)))
+	}
 	limit := opts.Limit
 	if limit <= 0 {
 		limit = 10
@@ -338,6 +353,19 @@ func (s *PostgresStore) searchAll(opts core.SearchOpts) ([]core.SearchResult, er
 	if opts.Since > 0 {
 		args = append(args, opts.Since)
 		conditions = append(conditions, fmt.Sprintf("created_at >= $%d", len(args)))
+	}
+
+	if opts.Room != nil {
+		args = append(args, *opts.Room)
+		conditions = append(conditions, fmt.Sprintf("room = $%d", len(args)))
+	}
+	if opts.Agent != nil {
+		args = append(args, *opts.Agent)
+		conditions = append(conditions, fmt.Sprintf("agent = $%d", len(args)))
+	}
+	if opts.TopicKey != nil {
+		args = append(args, *opts.TopicKey)
+		conditions = append(conditions, fmt.Sprintf("topic_key = $%d", len(args)))
 	}
 	limit := opts.Limit
 	if limit <= 0 {

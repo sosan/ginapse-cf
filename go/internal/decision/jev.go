@@ -20,14 +20,25 @@ import (
 	"time"
 )
 
-// JevDecisionEngine — HTTP adapter for the TypeSafe AI decision endpoint.
+// JevDecisionEngine — HTTP adapter for a /v1/decide-compatible decision
+// endpoint (TypeSafe AI System One "jev" by default; any service exposing the
+// same contract works via GINAPSE_DECISIONS=http + GINAPSE_DECIDE_URL).
 type JevDecisionEngine struct {
 	URL    string // e.g. https://api.typesafe.ai
 	APIKey string
 	Client *http.Client
+	// Name overrides the reported engine name ("jev" default, "http" for the
+	// generic endpoint); Path overrides the endpoint path ("/v1/decide").
+	EngineName string
+	Path       string
 }
 
-func (j *JevDecisionEngine) Name() string { return "jev" }
+func (j *JevDecisionEngine) Name() string {
+	if j.EngineName != "" {
+		return j.EngineName
+	}
+	return "jev"
+}
 
 func (j *JevDecisionEngine) client() *http.Client {
 	if j.Client != nil {
@@ -53,7 +64,11 @@ func (j *JevDecisionEngine) Decide(in Input) (Decision, error) {
 	if err != nil {
 		return Decision{}, err
 	}
-	req, err := http.NewRequest(http.MethodPost, j.URL+"/v1/decide", bytes.NewReader(body))
+	path := j.Path
+	if path == "" {
+		path = "/v1/decide"
+	}
+	req, err := http.NewRequest(http.MethodPost, j.URL+path, bytes.NewReader(body))
 	if err != nil {
 		return Decision{}, err
 	}
@@ -90,11 +105,22 @@ func min(a, b int) int {
 }
 
 // NewFromEnv — build the engine selected by GINAPSE_DECISIONS (default
-// heuristic). jev requires GINAPSE_JEV_URL; GINAPSE_JEV_KEY optional.
+// heuristic). "jev" = TypeSafe AI (GINAPSE_JEV_URL, GINAPSE_JEV_KEY optional).
+// "http" = any /v1/decide-compatible endpoint: GINAPSE_DECIDE_URL,
+// GINAPSE_DECIDE_KEY optional, GINAPSE_DECIDE_PATH optional (default
+// /v1/decide) — e.g. Jev reached through a gateway, or a self-hosted service
+// exposing the same contract.
 func NewFromEnv() Engine {
 	switch getenv("GINAPSE_DECISIONS") {
 	case "jev":
 		return &JevDecisionEngine{URL: getenv("GINAPSE_JEV_URL"), APIKey: getenv("GINAPSE_JEV_KEY")}
+	case "http":
+		return &JevDecisionEngine{
+			URL:        getenv("GINAPSE_DECIDE_URL"),
+			APIKey:     getenv("GINAPSE_DECIDE_KEY"),
+			EngineName: "http",
+			Path:       getenv("GINAPSE_DECIDE_PATH"),
+		}
 	default:
 		return HeuristicDecisionEngine{}
 	}

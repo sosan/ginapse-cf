@@ -4,7 +4,7 @@
 // model per instance and batches internally, so the four palace-level texts go
 // in a single request.
 //
-//	TEI_URL=http://localhost:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768
+//	TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768
 //
 // Unlike the Ollama adapter there is no offline fallback: TEI is an explicit
 // backend choice, and silently degrading would hide a misconfiguration.
@@ -25,7 +25,7 @@ import (
 )
 
 const (
-	teiDefaultURL   = "http://localhost:8080"
+	teiDefaultURL   = "http://localhost:8091"
 	teiDefaultModel = "BAAI/bge-base-en-v1.5"
 	teiDefaultDims  = 768
 )

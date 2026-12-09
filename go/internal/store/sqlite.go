@@ -55,7 +55,13 @@ func Open(dbPath, schema string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	return &Store{db: db}, nil
+	s := &Store{db: db}
+	// Prod-only columns (saliency, parent_id, …) — idempotent ALTERs.
+	if err := s.EnsureProdSchema(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Store) Close() error { return s.db.Close() }
@@ -81,13 +87,13 @@ var _ = obsCols // referenced to keep the column-order contract visible
 // slots and are ignored. The JSON contract is the local schema (TS local
 // rows carry neither column), so they are not surfaced on Observation.
 type obsScanner struct {
-	o                                                        core.Observation
-	verbatim, topicKey, room, agent, promptCtx, supersededBy sql.NullString
-	archivedAt, lastSeenAt, deletedAt                        sql.NullInt64
-	pinned                                                   sql.NullInt64
-	saliency                                                 sql.NullFloat64
-	relationDegree, contradictionCount, evidenceCount        sql.NullInt64
-	projectCentrality                                        sql.NullFloat64
+	o                                                                  core.Observation
+	verbatim, topicKey, room, agent, promptCtx, supersededBy, parentID sql.NullString
+	archivedAt, lastSeenAt, deletedAt                                  sql.NullInt64
+	pinned                                                             sql.NullInt64
+	saliency                                                           sql.NullFloat64
+	relationDegree, contradictionCount, evidenceCount                  sql.NullInt64
+	projectCentrality                                                  sql.NullFloat64
 }
 
 func (sc *obsScanner) dest(cols []string) []any {
@@ -99,6 +105,7 @@ func (sc *obsScanner) dest(cols []string) []any {
 		"content_hash": &sc.o.ContentHash, "strength": &sc.o.Strength,
 		"access_count": &sc.o.AccessCount, "last_accessed": &sc.o.LastAccessed,
 		"archived_at": &sc.archivedAt, "superseded_by": &sc.supersededBy,
+		"parent_id":       &sc.parentID,
 		"duplicate_count": &sc.o.DuplicateCnt, "revision_count": &sc.o.RevisionCnt,
 		"last_seen_at": &sc.lastSeenAt, "deleted_at": &sc.deletedAt,
 		"created_at": &sc.o.CreatedAt, "updated_at": &sc.o.UpdatedAt,
@@ -129,6 +136,7 @@ func (sc *obsScanner) finalize() core.Observation {
 	sc.o.Agent = nullStr(sc.agent)
 	sc.o.PromptContext = nullStr(sc.promptCtx)
 	sc.o.SupersededBy = nullStr(sc.supersededBy)
+	sc.o.ParentID = nullStr(sc.parentID)
 	if sc.archivedAt.Valid {
 		v := sc.archivedAt.Int64
 		sc.o.ArchivedAt = &v
@@ -209,13 +217,13 @@ func (s *Store) Save(obs core.Observation) (core.SaveResult, error) {
         project, room, session_id, agent, prompt_context, privacy,
         content_hash, strength, access_count, last_accessed, archived_at,
         duplicate_count, revision_count, last_seen_at, deleted_at,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        created_at, updated_at, parent_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		obs.ID, obs.Title, obs.Type, obs.Content, obs.Verbatim, obs.TopicKey, obs.Scope,
 		obs.Project, obs.Room, obs.SessionID, obs.Agent, obs.PromptContext, obs.Privacy,
 		obs.ContentHash, obs.Strength, obs.AccessCount, obs.LastAccessed, obs.ArchivedAt,
 		obs.DuplicateCnt, obs.RevisionCnt, obs.LastSeenAt, obs.DeletedAt,
-		obs.CreatedAt, obs.UpdatedAt)
+		obs.CreatedAt, obs.UpdatedAt, obs.ParentID)
 	if err != nil {
 		return core.SaveResult{}, err
 	}
@@ -356,6 +364,19 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 		sqlStr += " AND o.created_at >= ?"
 		args = append(args, opts.Since)
 	}
+
+	if opts.Room != nil {
+		sqlStr += " AND o.room = ?"
+		args = append(args, *opts.Room)
+	}
+	if opts.Agent != nil {
+		sqlStr += " AND o.agent = ?"
+		args = append(args, *opts.Agent)
+	}
+	if opts.TopicKey != nil {
+		sqlStr += " AND o.topic_key = ?"
+		args = append(args, *opts.TopicKey)
+	}
 	sqlStr += " ORDER BY _rank LIMIT ?"
 	args = append(args, limit)
 
@@ -426,6 +447,19 @@ func (s *Store) searchAll(opts core.SearchOpts) ([]core.SearchResult, error) {
 	if opts.Since > 0 {
 		sqlStr += " AND o.created_at >= ?"
 		args = append(args, opts.Since)
+	}
+
+	if opts.Room != nil {
+		sqlStr += " AND o.room = ?"
+		args = append(args, *opts.Room)
+	}
+	if opts.Agent != nil {
+		sqlStr += " AND o.agent = ?"
+		args = append(args, *opts.Agent)
+	}
+	if opts.TopicKey != nil {
+		sqlStr += " AND o.topic_key = ?"
+		args = append(args, *opts.TopicKey)
 	}
 	sqlStr += " ORDER BY o.created_at DESC LIMIT ?"
 	args = append(args, opts.Limit)

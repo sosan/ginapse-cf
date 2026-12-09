@@ -78,6 +78,16 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
 - Fix durante el bench: `internal/clickhouse` — `hasToken` fallaba con needles
   con separadores (puntuación unicode); ahora los términos se limpian a
   letras/números.
+- Ingest 100% nativo: `IngestLoCoMo` usa `MemSave` (topic_key
+  `session_N/dia_id` → room = session_N vía BuildRoom, embed+index incluidos);
+  el evidence `D1:3` se traduce al ID que asigna el core (map dia_id→ID, o
+  `FindByTopicKey` con `--skip-ingest`). Nada de lógica propia de búsqueda.
+- Fixes durante el bench: cliente TEI timeout 30s→120s; términos FTS de CH
+  sanitizados (hasToken rompía con puntuación unicode).
+- Resultados: CI (10 muestras, CH+TEI bge-base, N=1982): R@1 24.6%, R@50 64.7%,
+  R@200 65.5%, MRR 0.331, P@50 1.6%. Local 1 muestra con pipeline nativo:
+  R@50 52.9%, MRR 0.111. Gap vs Engram (R@50 93%) viene de no consolidar
+  episodios sobre las conversaciones, no del storage.
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact
@@ -85,6 +95,56 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   ~12 s por batch con textos largos) → el workflow es la vía recomendada.
 - Microbenchmarks Go: `go/internal/core/bench_test.go` (Search FTS/all,
   MemSearchFlat, HybridV4, RunDecayJob, MemSave, EvaluateRetrieval).
+
+## 5c. Reranker cross-encoder en el hybrid (post-RRF, en Go) ✅
+- Puerto `core.Reranker` (`Rerank(query, docs) → scores`) en `ports.go`.
+- `HybridV4` reordena el top-N (default 50) tras el RRF y marca `rerank` en
+  Sources. ClickHouse no participa (no tiene rerank cross-encoder vía SQL:
+  `aiSimilarity` es coseno, `vector_search_with_rescoring` es del índice ANN).
+- Adapter: `TEI.Rerank` → `POST {TEI_RERANK_URL}/rerank` (modelo reranker
+  aparte, p. ej. bge-reranker-base; TEI sirve un modelo por instancia).
+- Activación: `GINAPSE_RERANK=1` + embedder que implemente `Reranker`
+  (`cmd/ginapse/main.go` hace type-assert y `SetReranker`).
+- Nota (2026-12-09): ClickHouse 26.4+ tiene 8 funciones AI en beta
+  (`aiGenerate/aiClassify/aiExtract/aiTranslate/aiFilter/aiRedact/aiEmbed/aiSimilarity`),
+  pero **ninguna es rerank cross-encoder** (`aiSimilarity` = coseno texto↔texto),
+  no están en ClickHouse Cloud y nuestra versión es 25.8 → no aplican. El rerank
+  se queda en Go vía TEI `/rerank`.
+- Test `TestHybridV4Rerank` (stub reranker reordena top-N). Workflow
+  `bench-locomo.yml` levanta segundo TEI (bge-reranker-base :8092) y corre el
+  bench con `GINAPSE_RERANK=1`.
+
+## 5d. Índice vectorial HNSW nativo de ClickHouse 25.8 ✅
+- `vector_similarity('hnsw', 'cosineDistance', dims)` en cada `vectors_<level>`
+  cuando `CLICKHOUSE_VECTOR_DIMS` (default 768) > 0 (`ensureANNIndexes` en
+  `internal/clickhouse/store.go`). Si el índice existe con otras dims (cambió
+  el embedder) se dropea y recrea. `system.indexes` no existe en 25.8 → se
+  lee `system.tables.create_table_query`.
+- `queryVector` con índice: `ORDER BY cosineDistance(vector, ref) ASC LIMIT k`
+  sin GROUP BY (el índice no aplica con agregación) + dedup en Go; CH aplica
+  rescoring por defecto. Sin índice: scan exacto con `argMax(score, updated_at)`.
+- Verificado en CH 25.8.33.6 local: índice creado (768d) y `EXPLAIN indexes=1`
+  muestra `vector_similarity GRANULARITY`. Workflow bench-locomo exporta
+  `CLICKHOUSE_VECTOR_DIMS=768`.
+
+## 5e. Vector binario en queries CH (sin parseo de texto) ✅
+- `vectorLiteral` envía el embedding como hex de float32 LE y CH lo
+  reinterpreta: `reinterpret(unhex({vec:String}), 'Array(Float32)')` — con 768
+  dims evita parsear ~5KB de texto por query. `HexString` como tipo de param
+  no existe en CH 25.8 → param `String`. Verificado en 25.8.33.6: el índice
+  HNSW sigue aplicándose (`EXPLAIN indexes=1` → `vector_similarity`).
+- BFloat16 descartado: cambiar el tipo de columna rompe tablas existentes y
+  la ganancia con rescoring es menor.
+
+## 5f. Vectores BFloat16 en CH (dev: tablas rotas OK) ✅
+- Columna `vector Array(BFloat16)` en `vectors_<level>` (mitad de memoria que
+  Float32). `ensureANNIndexes` detecta el tipo viejo vía `system.columns`
+  (en 25.8 la columna es `type`, no `data_type`) y en dev hace DROP+CREATE.
+- Query: vector viaja como hex BFloat16 LE (float32 bits>>16, 2 bytes/elem) →
+  `reinterpret(unhex({vec:String}), 'Array(BFloat16)')`. Verificado en
+  25.8.33.6: índice HNSW se sigue aplicando (`EXPLAIN indexes=1` →
+  `vector_similarity GRANULARITY`) y cosineDistance funciona con BFloat16.
+- INSERT con []float64 castea solo a Array(BFloat16) vía JSONEachRow.
 
 ## 6. No es trabajo pendiente
 

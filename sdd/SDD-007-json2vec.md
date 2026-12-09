@@ -493,6 +493,36 @@ Phase comparison for my-project:
 
 ---
 
+## Investigación 2026-12-09 — ¿existe json2vec utilizable hoy? NO
+
+Búsqueda web (PyPI, GitHub, arXiv, benchmarks 2026):
+
+- **PyPI `json2vec` 0.4.x** (Apache-2.0, "schema-first PyTorch"): es un
+  *framework de entrenamiento* (LightningModule, schemas, typed losses). No
+  publica **checkpoint base pre-entrenado** ni servicio HTTP. Servirlo nosotros
+  = entrenar desde cero → eso es Phase 3, no Phase 2.
+- **jun-pac/JSON2VEC**: implementación del paper 2019; sin pesos para el schema
+  de ginapse.
+- **EndingCredits/json2vec**: fork sin release utilizable.
+- **Literatura reciente** (TDS, ene 2026, "Why You Should Flatten Structured
+  Data"): aplanar datos estructurados a texto plano gana hasta ~20%
+  precision/recall sobre embeddings estructurados. Phase 1 (4 textos por nivel:
+  root/wing/room/drawer) ya está en el lado ganador; en Go lo implementa
+  `internal/embedder/tei.go` (`teiRootText/teiWingText/teiRoomText/teiDrawerText`).
+- **Tabular embeddings** (TabEmbed/TEmBed 2026): para tablas, no para
+  observaciones JSON arbitrarias.
+
+**Conclusión**: Phase 2 (adapter `JSONVEC_URL` con checkpoint base) es
+inviable hoy porque el artefacto no existe en público. Las palancas con
+retorno medible en LoCoMo son: modelo más fuerte (bge-large/e5-large) y
+reranker cross-encoder sobre el top-k del hybrid.
+
+**Decisión Go (2026-12-09)**: no implementar json2vec Phase 2/3 en
+`ginapse-go`. Phase 1 (flatten por nivel) se queda; el ingest LoCoMo ya usa
+rooms vía `topic_key=session_N/dia_id` y `SessionID=session_N`.
+
+---
+
 ## Pending json2vec tasks
 
 | # | Task | Phase | Priority |

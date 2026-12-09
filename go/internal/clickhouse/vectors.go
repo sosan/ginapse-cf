@@ -2,6 +2,8 @@ package clickhouse
 
 import (
 	"fmt"
+	"os"
+	"strconv"
 
 	"ginapse-go/internal/core"
 )
@@ -90,7 +92,16 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 			query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
 			params["threshold"] = fmt.Sprintf("%g", threshold)
 		}
-		query += " ORDER BY cosineDistance(vector, " + expr + ") ASC LIMIT {k:UInt64}"
+		// fetch multiplier: más candidatos del índice antes del rescoring →
+		// sube el recall del ANN (default CH = 1).
+		mult := 5
+		if raw := os.Getenv("CLICKHOUSE_FETCH_MULT"); raw != "" {
+			if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+				mult = v
+			}
+		}
+		// SETTINGS no acepta parámetros nombrados en CH 25.8 → int validado directo.
+		query += fmt.Sprintf(" ORDER BY cosineDistance(vector, %s) ASC LIMIT {k:UInt64} SETTINGS vector_search_index_fetch_multiplier = %d", expr, mult)
 	} else {
 		// Sin índice ANN: scan exacto. GROUP BY obs_id with argMax(...,
 		// updated_at): ReplacingMergeTree rows from before a merge (or a

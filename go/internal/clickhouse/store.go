@@ -20,6 +20,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -544,7 +545,7 @@ func (s *Store) createVectorTable(level string) error {
 // vectors_<level> si s.dims > 0. Si el índice existe con otras dims (cambió
 // el embedder), se dropea y se recrea. Activa s.ann.
 func (s *Store) ensureANNIndexes() error {
-	if s.dims <= 0 {
+	if s.dims <= 0 || os.Getenv("CLICKHOUSE_NO_ANN") == "1" {
 		return nil
 	}
 	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)

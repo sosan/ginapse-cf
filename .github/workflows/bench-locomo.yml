@@ -23,6 +23,10 @@ on:
         description: 'Reranker cross-encoder (bge-reranker-base; lento en CPU)'
         required: false
         default: '0'
+      ann:
+        description: 'Índice HNSW nativo de CH (0 = scan exacto)'
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -124,6 +128,7 @@ jobs:
           TEI_MODEL: BAAI/bge-base-en-v1.5
           TEI_DIMS: '768'
           CLICKHOUSE_VECTOR_DIMS: '768'
+          CLICKHOUSE_NO_ANN: ${{ inputs.ann == '0' && '1' || '' }}
           TEI_RERANK_URL: http://localhost:8092
           GINAPSE_RERANK: ${{ inputs.rerank }}
         run: |

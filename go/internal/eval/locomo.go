@@ -72,7 +72,7 @@ func LoadLoCoMo(path string) ([]LoCoMoSample, error) {
 			if err := json.Unmarshal(v, &turns); err != nil {
 				return nil, fmt.Errorf("locomo %s %s: %w", r.SampleID, key, err)
 			}
-			s.Conversation.Sessions = append(s.Conversation.Sessions, map[string]any{"turns": turns})
+			s.Conversation.Sessions = append(s.Conversation.Sessions, map[string]any{"session": key, "turns": turns})
 		}
 		out = append(out, s)
 	}
@@ -82,66 +82,66 @@ func LoadLoCoMo(path string) ([]LoCoMoSample, error) {
 // LoCoMoProject — proyecto por muestra.
 func LoCoMoProject(sampleID string) string { return "locomo-" + sampleID }
 
-// IngestLoCoMo — guarda cada turno como observación con ID = dia_id para que
-// el evidence del dataset matchee directamente.
-func IngestLoCoMo(c *core.GinapseCore, s LoCoMoSample) (int, error) {
+// IngestLoCoMo — ingeste vía el pipeline nativo MemSave (room derivado del
+// topic_key = session_N, embed + index vectorial incluidos). Devuelve el nº de
+// turnos y el mapa dia_id → ID asignado por el core (el core genera los IDs;
+// el evidence del dataset referencia dia_id).
+func IngestLoCoMo(c *core.GinapseCore, s LoCoMoSample) (int, map[string]string, error) {
 	proj := LoCoMoProject(s.SampleID)
 	type job struct {
-		obs core.Observation
+		session string
+		turn    locomoTurn
 	}
 	var jobs []job
 	for _, sess := range s.Conversation.Sessions {
+		key, _ := sess["session"].(string)
 		turns, _ := sess["turns"].([]locomoTurn)
 		for _, t := range turns {
 			if t.DiaID == "" || t.Text == "" {
 				continue
 			}
-			title := t.DiaID + " " + t.Speaker
-			content := t.Text
-			// ID único global: los dia_id (D1:3) se repiten entre muestras
-			obsID := s.SampleID + "_" + t.DiaID
-			jobs = append(jobs, job{obs: core.Observation{
-				ID: obsID, Title: title, Type: "learning",
-				Content: content, Project: proj, Scope: "project", Privacy: "local",
-				ContentHash: core.HashObservation(title, "learning", content, "project"),
-				Strength:    1, CreatedAt: int64(len(jobs)), UpdatedAt: int64(len(jobs)),
-			}})
+			jobs = append(jobs, job{session: key, turn: t})
 		}
 	}
-	// Ingest paralelo: cada Embed son 4 textos en un batch TEI (~0.6s);
-	// en serie 5882 turnos tardarían ~1h.
+	// Paralelo: MemSave es sincrónico (scheduler inline) y el cuello es el
+	// embed TEI (~0.6s/batch); en serie 5882 turnos tardarían ~1h.
 	const workers = 8
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(jobs))
 	sem := make(chan struct{}, workers)
+	ids := make(map[string]string, len(jobs))
+	var mu sync.Mutex
 	for i := range jobs {
 		wg.Add(1)
 		go func(j *job) {
 			defer wg.Done()
 			sem <- struct{}{}
 			defer func() { <-sem }()
-			if _, err := c.Store().Save(j.obs); err != nil {
-				errCh <- err
-				return
-			}
-			// Embedding real (TEI en prod): sin él la búsqueda semántica no
-			// recupera nada (Save directo no embedifica).
-			emb, err := c.Embedder().Embed(&j.obs)
+			tk := j.session + "/" + j.turn.DiaID // único por turno; room = session_N
+			res, err := c.MemSave(core.MemSaveInput{
+				Title:    j.turn.DiaID + " " + j.turn.Speaker,
+				Type:     "learning",
+				Content:  j.turn.Text,
+				TopicKey: &tk,
+				Scope:    "project",
+				Project:  proj,
+				Privacy:  "local",
+			})
 			if err != nil {
 				errCh <- err
 				return
 			}
-			if err := c.Vectors().Insert(j.obs.ID, emb); err != nil {
-				errCh <- err
-			}
+			mu.Lock()
+			ids[j.turn.DiaID] = res.ID
+			mu.Unlock()
 		}(&jobs[i])
 	}
 	wg.Wait()
 	close(errCh)
 	if err := <-errCh; err != nil {
-		return 0, err
+		return 0, nil, err
 	}
-	return len(jobs), nil
+	return len(jobs), ids, nil
 }
 
 // LoCoMoReport — métricas agregadas estilo Engram (N preguntas con evidencia).
@@ -156,26 +156,44 @@ type LoCoMoReport struct {
 }
 
 // RunLoCoMo — ingest + eval. k debe ser ≥ 200 para cubrir R@200.
-func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int) (LoCoMoReport, error) {
+func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bool) (LoCoMoReport, error) {
 	if k < 200 {
 		k = 200
 	}
 	var rep LoCoMoReport
 	cases := make([]core.EvalCase, 0, 2000)
 	for _, s := range samples {
-		t0 := time.Now()
-		n, err := IngestLoCoMo(c, s)
-		if err != nil {
-			return rep, err
-		}
-		rep.Ingested += n
-		fmt.Fprintf(os.Stderr, "[locomo] ingest %s: %d turnos en %s\n", s.SampleID, n, time.Since(t0).Round(time.Millisecond))
 		proj := LoCoMoProject(s.SampleID)
+		idMap := map[string]string{}
+		if !skipIngest {
+			t0 := time.Now()
+			n, m, err := IngestLoCoMo(c, s)
+			if err != nil {
+				return rep, err
+			}
+			rep.Ingested += n
+			idMap = m
+			fmt.Fprintf(os.Stderr, "[locomo] ingest %s: %d turnos en %s\n", s.SampleID, n, time.Since(t0).Round(time.Millisecond))
+		} else {
+			// sin ingest no hay mapa dia_id→ID; se resuelve por topic_key
+			for _, sess := range s.Conversation.Sessions {
+				key, _ := sess["session"].(string)
+				turns, _ := sess["turns"].([]locomoTurn)
+				for _, t := range turns {
+					if t.DiaID == "" {
+						continue
+					}
+					if obs, ok, err := c.Store().FindByTopicKey(key+"/"+t.DiaID, proj, "project"); err == nil && ok {
+						idMap[t.DiaID] = obs.ID
+					}
+				}
+			}
+		}
 		for _, q := range s.QA {
 			ev := make([]string, 0, len(q.Evidence))
 			for _, e := range q.Evidence {
-				if strings.Contains(e, ":") { // "D1:3" válido; "D" suelto no
-					ev = append(ev, s.SampleID+"_"+e)
+				if id, ok := idMap[e]; ok { // dia_id → ID asignado por el core
+					ev = append(ev, id)
 				}
 			}
 			if len(ev) == 0 {

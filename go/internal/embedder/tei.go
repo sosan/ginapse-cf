@@ -58,7 +58,7 @@ func NewTEI() *TEI {
 		URL:    strings.TrimRight(url, "/"),
 		Model:  model,
 		dims:   dims,
-		client: http.Client{Timeout: 30 * time.Second},
+		client: http.Client{Timeout: 120 * time.Second}, // textos largos en CPU pueden tardar >30s
 	}
 }
 

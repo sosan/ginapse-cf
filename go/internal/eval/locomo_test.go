@@ -47,7 +47,7 @@ func TestRunLoCoMoSynthetic(t *testing.T) {
 	}
 	defer st.Close()
 	c := core.NewGinapseCore(st, stub.NewStubVectorStore(), stub.DeterministicEmbedder{}, stub.StableScheduler{})
-	rep, err := RunLoCoMo(c, samples, 200)
+	rep, err := RunLoCoMo(c, samples, 200, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,8 +62,8 @@ func TestRunLoCoMoSynthetic(t *testing.T) {
 			t.Fatalf("%s = %f fuera de [0,1]", name, v)
 		}
 	}
-	// el turno D1:1 existe con ID único por muestra
-	if _, ok, _ := st.GetByID("conv-x_D1:1"); !ok {
-		t.Fatal("falta obs conv-x_D1:1")
+	// el turno D1:1 existe vía topic_key (el core asigna el ID)
+	if _, ok, err := st.FindByTopicKey("session_1/D1:1", "locomo-conv-x", "project"); err != nil || !ok {
+		t.Fatalf("falta obs session_1/D1:1 (ok=%v err=%v)", ok, err)
 	}
 }

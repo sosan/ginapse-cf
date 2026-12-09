@@ -94,6 +94,8 @@ func (s *Store) EnsureProdSchema() error {
 		{"contradiction_count", "ALTER TABLE observations ADD COLUMN contradiction_count INTEGER NOT NULL DEFAULT 0"},
 		{"project_centrality", "ALTER TABLE observations ADD COLUMN project_centrality REAL NOT NULL DEFAULT 0"},
 		{"evidence_count", "ALTER TABLE observations ADD COLUMN evidence_count INTEGER NOT NULL DEFAULT 0"},
+		// Fase 12 — parent-child chunking.
+		{"parent_id", "ALTER TABLE observations ADD COLUMN parent_id TEXT"},
 	}
 	for _, a := range adds {
 		var one int64

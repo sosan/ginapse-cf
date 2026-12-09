@@ -13,6 +13,9 @@ func seedTestDB(t *testing.T) *Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { st.Close() })
+	if err := st.EnsureProdSchema(); err != nil {
+		t.Fatal(err)
+	}
 	now := timeNow()
 	for i, title := range []string{"first obs", "second obs", "third obs"} {
 		if _, err := st.Save(core.Observation{

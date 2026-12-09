@@ -4,7 +4,10 @@
 package mcp
 
 import (
+	"encoding/json"
+	"fmt"
 	"ginapse-go/internal/core"
+	"os"
 )
 
 // toolError — carries the value of JS `String(err)` for core-thrown errors
@@ -42,14 +45,55 @@ func Dispatch(c *core.GinapseCore, name string, a map[string]any) (any, error) {
 	case "mem_search":
 		return c.MemSearch(core.MemSearchInput{
 			Query:         str(a, "query"),
-			Project:       strPtr(a, "project"),
+			Project:       projPtr(a),
 			Types:         strs(a, "types"),
 			Limit:         int64(fnum(a, "limit", 10)),
 			Scope:         str(a, "scope"),
 			ExpandEpisode: boolean(a, "expand_episode", true),
 			Detail:        str(a, "detail"),
 			Room:          strPtr(a, "room"), // v0.7
+			Agent:         strPtr(a, "agent"),
+			TopicKey:      strPtr(a, "topic_key"),
 		})
+
+	case "mem_ingest_document":
+		return c.IngestDocument(core.IngestDocumentInput{
+			Title:     str(a, "title"),
+			Content:   str(a, "content"),
+			Project:   str(a, "project"),
+			Scope:     str(a, "scope"),
+			Privacy:   str(a, "privacy"),
+			Room:      strPtr(a, "room"),
+			TopicKey:  strPtr(a, "topic_key"),
+			ChunkSize: int(fnum(a, "chunk_size", 800)),
+			Overlap:   int(fnum(a, "overlap", 120)),
+		})
+
+	case "mem_sync_export":
+		return c.ExportProject(str(a, "project"), str(a, "dir"))
+
+	case "mem_sync_import":
+		return c.ImportProject(str(a, "dir"), str(a, "project"))
+
+	case "mem_merge_project":
+		return c.MergeProject(str(a, "from"), str(a, "to"))
+
+	case "mem_replace":
+		return c.MemReplace(core.MemReplaceInput{
+			ID: str(a, "id"), Title: str(a, "title"), Content: str(a, "content"),
+			Type:     core.ObsType(str(a, "type")),
+			Scope:    str(a, "scope"),
+			Privacy:  core.PrivacyLevel(str(a, "privacy")),
+			Verbatim: strPtr(a, "verbatim"),
+			TopicKey: strPtr(a, "topic_key"),
+		})
+
+	case "mem_evaluate":
+		var cases []core.EvalCase
+		if err := json.Unmarshal([]byte(str(a, "cases")), &cases); err != nil {
+			return nil, fmt.Errorf("mem_evaluate: cases debe ser JSON válido: %w", err)
+		}
+		return c.EvaluateRetrieval(cases, int(fnum(a, "k", 10)))
 
 	case "mem_get_observation":
 		return c.MemGetObservation(str(a, "id"))
@@ -126,7 +170,7 @@ func Dispatch(c *core.GinapseCore, name string, a map[string]any) (any, error) {
 
 	// ── Observability ────────────────────────
 	case "mem_stats":
-		p := strPtr(a, "project")
+		p := projPtr(a)
 		return c.MemStats(p)
 
 	case "mem_doctor":
@@ -161,7 +205,7 @@ func Dispatch(c *core.GinapseCore, name string, a map[string]any) (any, error) {
 	case "mem_search_planned":
 		return c.MemSearchPlanned(core.MemSearchInput{
 			Query:         str(a, "query"),
-			Project:       strPtr(a, "project"),
+			Project:       projPtr(a),
 			Types:         strs(a, "types"),
 			Limit:         int64(fnum(a, "limit", 10)),
 			Scope:         str(a, "scope"),
@@ -203,6 +247,17 @@ func str(a map[string]any, k string) string {
 		return v
 	}
 	return ""
+}
+
+// projPtr — Fase 12/25: project vacío → auto-detect por cwd (GINAPSE_PROJECT,
+// git remote, basename).
+func projPtr(a map[string]any) *string {
+	if v := strPtr(a, "project"); v != nil {
+		return v
+	}
+	cwd, _ := os.Getwd()
+	p := core.DetectProject(cwd)
+	return &p
 }
 
 func strPtr(a map[string]any, k string) *string {

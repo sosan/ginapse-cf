@@ -136,7 +136,46 @@ func buildSchemas() map[string]schema {
 			defE("scope", []string{"project", "personal", "all"}, "all"),
 			defB("expand_episode", true),
 			defE("detail", []string{"L0", "L1", "L2"}, "L1"),
-			opt("room", kindString), // v0.7
+			opt("room", kindString),      // v0.7
+			opt("agent", kindString),     // Fase 12 — metadata filter
+			opt("topic_key", kindString), // Fase 12 — metadata filter
+		}},
+		"mem_sync_export": {fields: []fieldSpec{
+			spec("project", kindString),
+			defS("dir", "."),
+		}},
+		"mem_sync_import": {fields: []fieldSpec{
+			spec("project", kindString),
+			defS("dir", "."),
+		}},
+		"mem_ingest_document": {fields: []fieldSpec{
+			spec("title", kindString),
+			spec("content", kindString),
+			spec("project", kindString),
+			defE("scope", []string{"project", "personal"}, "project"),
+			defE("privacy", []string{"public", "local", "session", "redacted"}, "local"),
+			opt("room", kindString),
+			opt("topic_key", kindString),
+			defI("chunk_size", 800),
+			defI("overlap", 120),
+		}},
+		"mem_merge_project": {fields: []fieldSpec{
+			spec("from", kindString),
+			spec("to", kindString),
+		}},
+		"mem_replace": {fields: []fieldSpec{
+			spec("id", kindString),
+			spec("title", kindString),
+			spec("content", kindString),
+			opt("type", kindString),
+			opt("scope", kindString),
+			opt("privacy", kindString),
+			opt("verbatim", kindString),
+			opt("topic_key", kindString),
+		}},
+		"mem_evaluate": {fields: []fieldSpec{
+			spec("cases", kindString), // JSON: [{"query":"...","expected_ids":["..."],"project":"..."}]
+			defI("k", 10),
 		}},
 		"mem_get_observation": {fields: []fieldSpec{
 			spec("id", kindString),

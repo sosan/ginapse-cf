@@ -90,7 +90,7 @@ Sin servidores externos. `GINAPSE_EMBEDDER` selecciona el backend:
 exitoso.
 
 En el primer arranque, fastembed descarga el modelo (~127MB) desde HuggingFace
-a `~/.ginapse/models/`. Requiere `libonnxruntime` (`apt install
+a `<dir-binario>/data/models/`. Requiere `libonnxruntime` (`apt install
 libonnxruntime1.23` en Ubuntu; ruta detectable vía `GINAPSE_ONNX_PATH`). Si el
 runtime o el modelo no están disponibles, degrada automáticamente al embedder
 hash offline con un aviso en stderr — el binario sigue funcional sin red y sin
@@ -120,14 +120,32 @@ El harness de paridad (`GINAPSE_FIXTURE=1`) no usa ninguno: va con stubs.
 
 | Backend | Store | Vectores | Embedder |
 |---|---|---|---|
-| `chdb` (default) | ClickHouse embebido (chDB) en `$CHDB_PATH` | `vectors_*` en el mismo engine | `GINAPSE_EMBEDDER`, o TEI si `TEI_URL` |
+| `duckdb` (default) | DuckDB embebido en `$DUCKDB_PATH` (build `-tags duckdb`) | `vectors` DOUBLE[] en el mismo archivo (scan cosine O(n)) | `GINAPSE_EMBEDDER`, o TEI si `TEI_URL` |
+| `duckdb-tei` | igual que `duckdb` | igual | TEI obligatorio (falla si no responde) |
+| `chdb` | ClickHouse embebido (chDB) en `$CHDB_PATH` — **requiere AVX2** (SIGILL si no) | `vectors_*` en el mismo engine | `GINAPSE_EMBEDDER`, o TEI si `TEI_URL` |
 | `chdb-tei` | igual que `chdb` | igual | TEI obligatorio (falla si no responde) |
 | `local` | SQLite | HNSW en SQLite | `GINAPSE_EMBEDDER` |
 | `selfhosted` | Postgres | Qdrant | `GINAPSE_EMBEDDER` |
-| `clickhouse` | ClickHouse remoto (HTTP) | ClickHouse (`vectors_*`) | TEI si `TEI_URL`, si no `GINAPSE_EMBEDDER` |
-| `clickhouse-tei` | ClickHouse remoto | ClickHouse (`vectors_*`) | TEI obligatorio |
+| `clickhouse` | ClickHouse remoto (HTTP) | ClickHouse (`vectors_*`, usearch HNSW) | TEI si `TEI_URL`, si no `GINAPSE_EMBEDDER` |
+| `clickhouse-tei` | ClickHouse remoto | ClickHouse (`vectors_*`, usearch HNSW) | TEI obligatorio |
 
-### chDB embebido (default)
+**Elegir backend con un script**: `go/scripts/stack.sh <backend> [args...]`
+levanta con docker compose lo que falte (TEI en :8091, ClickHouse en :8123) y
+arranca el binario con `GINAPSE_BACKEND` ya puesto:
+
+```bash
+./scripts/stack.sh duckdb                  # default, sin dependencias
+./scripts/stack.sh duckdb-tei serve 7437   # levanta TEI si no está
+./scripts/stack.sh clickhouse-tei          # levanta ClickHouse + TEI
+SKIP_DOCKER=1 ./scripts/stack.sh duckdb    # sin tocar docker
+```
+
+**Migración duckdb → clickhouse**: duckdb (default) es scan lineal O(n) en
+vectores; con miles/millones de observaciones pasa a `clickhouse-tei`
+(HNSW real) levantando `docker compose -f docker/docker-compose.clickhouse-tei.yml`
+y exportando los datos. Umbral orientativo: >100k vectores o búsquedas >200ms.
+
+### chDB embebido (opcional, requiere AVX2)
 
 ```bash
 go/bin/ginapse serve            # datos en ~/.ginapse/chdb, engine in-process
@@ -173,7 +191,7 @@ QDRANT_URL=http://localhost:6333 \
 docker compose -f docker/docker-compose.clickhouse-tei.yml up -d
 CLICKHOUSE_URL=http://127.0.0.1:8123 CLICKHOUSE_DB=ginapse \
 CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
-TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+TEI_URL=http://127.0.0.1:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
   go/bin/ginapse serve --backend clickhouse-tei
 ```
 
@@ -201,6 +219,26 @@ TEI_URL=http://127.0.0.1:8080 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
   Ver el bloque embedding_queue en `migrations/other-engines/clickhouse.sql`;
   instalaciones legacy con clave vieja: `clickhouse_queue_migrate.sql` una vez
   con los workers parados.
+
+### DuckDB embebido (Fase 10)
+
+```bash
+go build -tags duckdb -o go/bin/ginapse ./cmd/ginapse   # driver CGO con libduckdb embebida
+DUCKDB_PATH=/tmp/ginapse.duckdb GINAPSE_BACKEND=duckdb GINAPSE_EMBEDDER=hash go/bin/ginapse serve
+TEI_URL=http://127.0.0.1:8091 TEI_DIMS=768 GINAPSE_BACKEND=duckdb-tei go/bin/ginapse serve
+```
+
+- Un solo archivo DuckDB sirve `Store` y `Vectors`: tabla `vectors(obs_id, level, vec DOUBLE[])`
+  con `list_cosine_similarity` (búsqueda exacta brute-force; sin índice ANN, vss requiere red).
+  Acepta cualquier dim de embedder (hash 256, fastembed 384, TEI 768) — no hay chequeo de dims fijo.
+- Path: `$DUCKDB_PATH` o, por defecto, `<dir-del-binario>/data/ginapse.duckdb` (junto al binario,
+  no en `~/.ginapse`). El schema (`internal/store/duckdb_schema.sql`, espejo de
+  `migrations/other-engines/duckdb.sql`) se aplica solo al arrancar.
+- FTS vía LIKE tokenizado en Go (DuckDB no tiene tsvector); score = nº de términos matcheados.
+- `SetMaxOpenConns(1)`: DuckDB es single-writer.
+- El build default (sin `-tags duckdb`) sigue siendo slim/pure-Go: `OpenDuckDB` devuelve un error
+  que indica recompilar con el tag. El driver es
+  [go-duckdb](https://github.com/marcboeker/go-duckdb) v2 (bindings prebuilt embebidos, CGO).
 
 ## `serve` HTTP (Fase 3)
 
@@ -339,6 +377,31 @@ ginapse decide <project> <task> "query" [--candidate id]...
 Decisiones tipadas con probabilidades (`label`, `confidence`, `scores`).
 Engine default: heurística local (`internal/decision`, determinista).
 Opt-in cloud: `GINAPSE_DECISIONS=jev GINAPSE_JEV_URL=... GINAPSE_JEV_KEY=...`
+Engine genérico: `GINAPSE_DECISIONS=http GINAPSE_DECIDE_URL=...` acepta
+cualquier endpoint contrato `/v1/decide` (Jev vía gateway, o self-hosted);
+`GINAPSE_DECIDE_KEY` y `GINAPSE_DECIDE_PATH` (default `/v1/decide`) opcionales.
+
+### Cache de decisiones LLM (`internal/llmcache`)
+
+Envuelve cualquier engine (`jev`/`http`/heurística) y reusa respuestas:
+
+```
+GINAPSE_LLM_CACHE=off|hash|semantic   # default off
+GINAPSE_LLM_CACHE_THRESHOLD=0.95      # solo semantic: coseno mínimo
+GINAPSE_LLM_CACHE_TTL=24h
+GINAPSE_LLM_CACHE_MAX=1000            # LRU
+GINAPSE_LLM_CACHE_PATH=<dir-binario>/data/llm_cache.json
+```
+
+`hash` = match exacto (sha256 del input canónico + engine). `semantic` =
+hash primero y luego coseno sobre embeddings del mismo engine+task (requiere
+embedder real: fastembed/ollama/tei; el hash embedder no sirve). Almacenamiento:
+sidecar JSON (no toca los schemas congelados, portable a los 5 backends).
+La key incluye el engine → jev/http/heuristic no comparten entradas.
+En hit, `Decision.Engine` sale como `<engine>+cache`.
+
+Guardarraíl: inputs con candidatos `session`/`redacted` nunca se cachean
+(igual que el adapter Jev).
 
 Guardarraíles: los candidatos con privacy `session`/`redacted` nunca se
 envían fuera del binario (el adapter Jev rechaza la llamada antes de

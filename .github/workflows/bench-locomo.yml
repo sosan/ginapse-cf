@@ -19,6 +19,10 @@ on:
         description: 'Límite de recuperación (k)'
         required: false
         default: '200'
+      rerank:
+        description: 'Reranker cross-encoder (bge-reranker-base; lento en CPU)'
+        required: false
+        default: '0'
 
 permissions:
   contents: read
@@ -121,8 +125,9 @@ jobs:
           TEI_DIMS: '768'
           CLICKHOUSE_VECTOR_DIMS: '768'
           TEI_RERANK_URL: http://localhost:8092
-          GINAPSE_RERANK: '1'
+          GINAPSE_RERANK: ${{ inputs.rerank }}
         run: |
+          set -o pipefail
           /home/runner/ginapse eval-locomo --data /home/runner/locomo10.json --samples ${{ inputs.samples }} --k ${{ inputs.k }} \
             2> /home/runner/locomo-stderr.log | tee /home/runner/locomo-report.json
 

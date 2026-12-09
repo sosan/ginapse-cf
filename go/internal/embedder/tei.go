@@ -66,7 +66,7 @@ func NewTEI() *TEI {
 		Model:     model,
 		dims:      dims,
 		rerankURL: strings.TrimRight(rerankURL, "/"),
-		client:    http.Client{Timeout: 120 * time.Second}, // textos largos en CPU pueden tardar >30s
+		client:    http.Client{Timeout: 300 * time.Second}, // cola TEI en CPU puede tardar minutos bajo carga
 	}
 }
 

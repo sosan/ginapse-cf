@@ -110,7 +110,7 @@ func IngestLoCoMo(c *core.GinapseCore, s LoCoMoSample) (int, map[string]string, 
 	}
 	// Paralelo: MemSave es sincrónico (scheduler inline) y el cuello es el
 	// embed TEI (~0.6s/batch); en serie 5882 turnos tardarían ~1h.
-	const workers = 8
+	const workers = 4
 	var wg sync.WaitGroup
 	errCh := make(chan error, len(jobs))
 	sem := make(chan struct{}, workers)

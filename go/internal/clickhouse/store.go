@@ -241,20 +241,7 @@ func (s *Store) EnsureSchema() error {
 		  AND superseded_by = '' AND strength < 0.5 AND saliency < 0.3`,
 	}
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
-		// No ANN index by default: dims vary by embedder (256 hash, 768 TEI)
-		// and vector_similarity needs CH >= 25.8. Exact cosineDistance scans
-		// are correct and version-portable; enable the ANN index out of band
-		// (see migrations/other-engines/clickhouse.sql) on deployments that
-		// want it.
-		if err := s.createVectorTable(level); err != nil {
-			return err
-		}
-	}
-	// Índice ANN HNSW nativo (CH >= 25.8) cuando las dims son fijas: el query
-	// vectorial pasa a ORDER BY cosineDistance LIMIT k sin GROUP BY y CH usa
-	// el índice con rescoring por defecto.
-	if err := s.ensureANNIndexes(); err != nil {
-		return err
+		statements = append(statements, vectorTableDDL(level))
 	}
 	statements = append(statements,
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS saliency Float32 DEFAULT 0.5",
@@ -338,6 +325,12 @@ func (s *Store) EnsureSchema() error {
 		if err := s.exec(statement, nil); err != nil {
 			return fmt.Errorf("clickhouse schema: %w", err)
 		}
+	}
+	// Índice ANN HNSW nativo (CH >= 25.8) cuando las dims son fijas, tras
+	// crear todas las tablas. Un fallo aquí no rompe el startup: el query
+	// vectorial cae a scan exacto (s.ann=false).
+	if err := s.ensureANNIndexes(); err != nil {
+		s.ann = false
 	}
 	return nil
 }
@@ -524,11 +517,11 @@ func (s *Store) vectorLiteral(embedding []float64) (string, string, error) {
 	return "reinterpret(unhex({vec:String}), 'Array(BFloat16)')", hex, nil
 }
 
-// createVectorTable — tabla de vectores por nivel (BFloat16: mitad de memoria
+// vectorTableDDL — tabla de vectores por nivel (BFloat16: mitad de memoria
 // que Float32; en dev las tablas viejas con otro tipo se dropean, ver
 // ensureANNIndexes).
-func (s *Store) createVectorTable(level string) error {
-	return s.exec(fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
+func vectorTableDDL(level string) string {
+	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
 		(
 			obs_id String,
 			project LowCardinality(String) DEFAULT '',
@@ -540,7 +533,11 @@ func (s *Store) createVectorTable(level string) error {
 		)
 		ENGINE = ReplacingMergeTree(updated_at)
 		ORDER BY obs_id
-		SETTINGS index_granularity = 512`, level), nil)
+		SETTINGS index_granularity = 512`, level)
+}
+
+func (s *Store) createVectorTable(level string) error {
+	return s.exec(vectorTableDDL(level), nil)
 }
 
 // ensureANNIndexes — crea el índice vector_similarity('hnsw') en cada tabla

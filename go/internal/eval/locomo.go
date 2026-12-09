@@ -172,6 +172,39 @@ type MemoryReport struct {
 	CHPartsMB     float64 `json:"clickhouse_parts_mb,omitempty"`
 }
 
+// drainTEIQueue — espera a que la cola de TEI (métrica Prometheus
+// text_embeddings_inference_queue_size) llegue a 0, hasta 10 min. Sin TEI_URL
+// no hace nada.
+func drainTEIQueue() {
+	teiURL := strings.TrimSpace(os.Getenv("TEI_URL"))
+	if teiURL == "" {
+		return
+	}
+	deadline := time.Now().Add(10 * time.Minute)
+	for time.Now().Before(deadline) {
+		resp, err := http.Get(strings.TrimRight(teiURL, "/") + "/metrics")
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			q := -1.0
+			for _, line := range strings.Split(string(body), "\n") {
+				if strings.HasPrefix(line, "text_embeddings_inference_queue_size ") {
+					f, perr := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "text_embeddings_inference_queue_size ")), 64)
+					if perr == nil {
+						q = f
+					}
+				}
+			}
+			if q == 0 {
+				fmt.Fprintf(os.Stderr, "[locomo] cola TEI drenada\n")
+				return
+			}
+		}
+		time.Sleep(5 * time.Second)
+	}
+	fmt.Fprintf(os.Stderr, "[locomo] aviso: cola TEI no se drenó en 10 min, continúo\n")
+}
+
 func collectMemory() MemoryReport {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
@@ -260,6 +293,9 @@ func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bo
 			cases = append(cases, core.EvalCase{Query: q.Question, ExpectedIDs: ev, Project: &proj})
 		}
 	}
+	// Drenar la cola de TEI antes del eval: el ingest deja miles de requests
+	// encolados y los EmbedQuery del eval esperarían minutos (> timeout).
+	drainTEIQueue()
 	t0 := time.Now()
 	res, err := c.EvaluateRetrieval(cases, k)
 	if err != nil {

@@ -30,8 +30,8 @@ import (
 	"strings"
 	"time"
 
+	"ginapse-go/internal/chdb"
 	core "ginapse-go/internal/core"
-	"ginapse-go/internal/decision"
 	embedderpkg "ginapse-go/internal/embedder"
 	"ginapse-go/internal/httpapi"
 	mcpserver "ginapse-go/internal/mcp"
@@ -86,7 +86,7 @@ func main() {
 			fmt.Fprintln(os.Stderr, "[ginapse-go] serve error:", err)
 			os.Exit(1)
 		}
-	case "search", "stats", "decay", "doctor", "compact", "sync", "navigate", "enrich", "eval", "decide":
+	case "search", "stats", "decay", "doctor", "compact", "sync", "gitsync", "merge-project", "navigate", "enrich", "eval", "eval-locomo", "decide":
 		rest := os.Args[2:]
 		rt, err := buildRuntime()
 		if err != nil {
@@ -111,6 +111,10 @@ func main() {
 			cerr = runDoctor(rest, c)
 		case "compact":
 			cerr = runCompact(rest, c)
+		case "merge-project":
+			cerr = runMergeProject(rest, c)
+		case "gitsync":
+			cerr = runGitSync(rest, c)
 		case "sync":
 			if rt.sqlite == nil {
 				cerr = fmt.Errorf("sync requires the local backend (sync_manifest lives in SQLite)")
@@ -123,6 +127,8 @@ func main() {
 			cerr = runEnrich(rest, c)
 		case "eval":
 			cerr = runEval(rest, c)
+		case "eval-locomo":
+			cerr = runEvalLoCoMo(rest, c)
 		case "decide":
 			cerr = runDecide(rest, c)
 		}
@@ -134,7 +140,7 @@ func main() {
 		fmt.Println("ginapse-go", version)
 	default:
 		fmt.Fprintln(os.Stderr, "[ginapse-go] unknown command:", cmd)
-		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|navigate|enrich|eval|decide|version]")
+		fmt.Fprintln(os.Stderr, "usage: ginapse-go [mcp|serve|search|stats|decay|doctor|compact|sync|gitsync|merge-project|navigate|enrich|eval|eval-locomo|decide|version]")
 		os.Exit(1)
 	}
 }
@@ -157,7 +163,10 @@ func runFixtureMCP() error {
 		return fmt.Errorf("seed fixture: %w", err)
 	}
 	c := core.NewGinapseCore(st, vectors, embedder, stubpkg.StableScheduler{})
-	srv := mcpserver.NewServer(c)
+	srv, err := mcpserver.NewServer(c)
+	if err != nil {
+		return err
+	}
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }
 
@@ -173,19 +182,27 @@ type backendRuntime struct {
 
 // backendName — GINAPSE_BACKEND selects the storage backend:
 //
-//	chdb (default)    embedded ClickHouse (chDB) in-process, $CHDB_PATH
+//	duckdb (default)  embedded DuckDB single file (needs -tags duckdb), $DUCKDB_PATH;
+//	                  TEI se usa si TEI_URL está puesto
+//	duckdb-tei        embedded DuckDB + TEI obligatorio (fails fast si TEI no responde)
+//	duckdb            embedded DuckDB single file (needs -tags duckdb), $DUCKDB_PATH
 //	local             SQLite + HNSW-in-SQLite, in-process embedder
+//	chdb              embedded ClickHouse (chDB) in-process, $CHDB_PATH (needs AVX2)
 //	selfhosted        Postgres + Qdrant (DATABASE_URL / QDRANT_URL)
 //	clickhouse        remote ClickHouse for store+vectors, TEI or local embedder
 //	clickhouse-tei    remote ClickHouse + TEI (fails fast if TEI is unreachable)
 //	chdb-tei          embedded chDB + TEI (fails fast if TEI is unreachable)
+//	duckdb            embedded DuckDB single file (needs -tags duckdb), $DUCKDB_PATH
+//	duckdb-tei        embedded DuckDB + TEI (fails fast if TEI is unreachable)
 func backendName() string {
 	return normalizeBackend(os.Getenv("GINAPSE_BACKEND"))
 }
 
 func normalizeBackend(name string) string {
 	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "", "chdb":
+	case "":
+		return "duckdb"
+	case "chdb":
 		return "chdb"
 	case "local", "sqlite":
 		return "local"
@@ -197,14 +214,28 @@ func normalizeBackend(name string) string {
 		return "clickhouse-tei"
 	case "chdb-tei":
 		return "chdb-tei"
+	case "duckdb", "ddb":
+		return "duckdb"
+	case "duckdb-tei", "ddb-tei":
+		return "duckdb-tei"
 	default:
 		return strings.ToLower(strings.TrimSpace(name))
 	}
 }
 
+// cpuHasAVX2 — indirection so tests can simulate a CPU without AVX2.
+var cpuHasAVX2 = chdb.CPUHasAVX2
+
 // buildRuntime wires the core for the backend selected by GINAPSE_BACKEND.
 func buildRuntime() (*backendRuntime, error) {
-	return buildRuntimeFor(backendName())
+	b := backendName()
+	// Embedded chdb needs AVX2; without it libchdb dies with SIGILL (not a
+	// recoverable error). Default backend falls back to local sqlite with a
+	// warning; an explicit GINAPSE_BACKEND=chdb* fails with a clear error.
+	if (b == "chdb" || b == "chdb-tei") && !cpuHasAVX2() {
+		return nil, fmt.Errorf("backend %q requiere AVX2 y esta CPU no la soporta (chdb embebido hace SIGILL); usa GINAPSE_BACKEND=duckdb-tei o local", b)
+	}
+	return buildRuntimeFor(b)
 }
 
 func buildRuntimeFor(backend string) (*backendRuntime, error) {
@@ -217,8 +248,10 @@ func buildRuntimeFor(backend string) (*backendRuntime, error) {
 		return buildSelfHostedRuntime()
 	case "clickhouse", "clickhouse-tei":
 		return buildClickHouseRuntime(backend == "clickhouse-tei")
+	case "duckdb", "duckdb-tei":
+		return buildDuckDBRuntime(backend == "duckdb-tei")
 	default:
-		return nil, fmt.Errorf("unknown backend %q (use chdb, local, selfhosted, clickhouse, clickhouse-tei or chdb-tei)", backend)
+		return nil, fmt.Errorf("unknown backend %q (use chdb, local, selfhosted, clickhouse, clickhouse-tei, chdb-tei, duckdb or duckdb-tei)", backend)
 	}
 }
 
@@ -297,7 +330,7 @@ func buildLocalRuntime() (*backendRuntime, error) {
 	c := core.NewGinapseCore(st, vectors, embedder, asched, wm)
 	// Fase 7: decision engine from env (default heuristic; jev only when
 	// GINAPSE_DECISIONS=jev — guardrail 2).
-	c.SetDecisionEngine(decision.NewFromEnv())
+	c.SetDecisionEngine(buildDecisionEngine(embedder))
 	return &backendRuntime{
 		core: c, sqlite: st, sched: asched,
 		close: func() { _ = st.Close() },
@@ -355,7 +388,7 @@ func buildSelfHostedRuntime() (*backendRuntime, error) {
 	asched := schedpkg.NewAsync()
 	wm := workingmem.New()
 	c := core.NewGinapseCore(pg, vec, embedder, asched, wm)
-	c.SetDecisionEngine(decision.NewFromEnv())
+	c.SetDecisionEngine(buildDecisionEngine(embedder))
 	fmt.Fprintf(os.Stderr, "[ginapse-go] selfhosted backend: postgres + qdrant (%dd, %s)\n", dims, embedder.ModelID())
 	// Keep every adapter's idempotent close: there is nothing to flush, but
 	// the working-memory sweeper and the HTTP pools must stop.
@@ -372,7 +405,10 @@ func runProdMCP() error {
 		return err
 	}
 	defer rt.close()
-	srv := mcpserver.NewServer(rt.core)
+	srv, err := mcpserver.NewServer(rt.core)
+	if err != nil {
+		return err
+	}
 	defer rt.sched.Wait() // drain pending embeds/consolidations on stdio close
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }

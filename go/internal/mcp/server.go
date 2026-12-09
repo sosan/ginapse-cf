@@ -17,34 +17,34 @@ const serverName = "ginapse"
 const serverVersion = "0.1.0"
 
 // NewServer builds the stdio MCP server with the 29-tool registry.
-func NewServer(c *core.GinapseCore) *mcp.Server {
+func NewServer(c *core.GinapseCore) (*mcp.Server, error) {
 	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
 
 	for _, name := range ToolRegistryOrder {
 		n := name
+		schemaJSON, err := marshalSchema(schemas[n])
+		if err != nil {
+			return nil, fmt.Errorf("mcp: schema de tool %q: %w", n, err)
+		}
 		s.AddTool(
 			&mcp.Tool{
 				Name:        n,
 				Description: ToolDescriptions[n],
-				InputSchema: json.RawMessage(mustMarshalSchema(schemas[n])),
+				InputSchema: json.RawMessage(schemaJSON),
 			},
 			func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 				return handleCall(ctx, c, n, req)
 			},
 		)
 	}
-	return s
+	return s, nil
 }
 
 // StdioTransport — shared transport accessor so cmd doesn't import the SDK.
 func StdioTransport() mcp.Transport { return &mcp.StdioTransport{} }
 
-func mustMarshalSchema(s schema) []byte {
-	b, err := json.Marshal(buildInputSchema(s))
-	if err != nil {
-		panic(err)
-	}
-	return b
+func marshalSchema(s schema) ([]byte, error) {
+	return json.Marshal(buildInputSchema(s))
 }
 
 // handleCall — CallToolResult handler: unknown tool → error, zod-style

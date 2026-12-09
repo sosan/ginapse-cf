@@ -13,7 +13,7 @@ import (
 
 func TestNormalizeBackend(t *testing.T) {
 	cases := map[string]string{
-		"":            "chdb",
+		"":            "duckdb",
 		"chdb":        "chdb",
 		"chdb-tei":    "chdb-tei",
 		"local":       "local",
@@ -25,6 +25,10 @@ func TestNormalizeBackend(t *testing.T) {
 		"clickhouse":  "clickhouse",
 		"ch":          "clickhouse",
 		"ch-tei":      "clickhouse-tei",
+		"duckdb":      "duckdb",
+		"ddb":         "duckdb",
+		"duckdb-tei":  "duckdb-tei",
+		"DDB-TEI":     "duckdb-tei",
 		"weird":       "weird",
 	}
 	for raw, want := range cases {
@@ -40,8 +44,8 @@ func TestBackendNameUsesEnv(t *testing.T) {
 		t.Fatalf("backendName() = %q", got)
 	}
 	t.Setenv("GINAPSE_BACKEND", "")
-	if got := backendName(); got != "chdb" {
-		t.Fatalf("backendName() = %q, want chdb (default)", got)
+	if got := backendName(); got != "duckdb" {
+		t.Fatalf("backendName() = %q, want duckdb (default)", got)
 	}
 }
 
@@ -182,5 +186,113 @@ func TestSelfHostedRuntimeEndToEnd(t *testing.T) {
 	}
 	if _, err := rt.core.MemSearch(core.MemSearchInput{Query: "Postgres Qdrant", Project: new(project), Limit: 5}); err != nil {
 		t.Fatalf("MemSearch: %v", err)
+	}
+}
+
+// TestClickHouseTEIRuntimeEndToEnd — Fase 9 e2e: one ClickHouse serves the
+// relational/FTS port and the four palace vector tables; TEI (real server)
+// provides the 768-dim embeddings. Disposable stack:
+// GINAPSE_TEST_CH_URL + GINAPSE_TEST_TEI_URL.
+func TestClickHouseTEIRuntimeEndToEnd(t *testing.T) {
+	chURL := os.Getenv("GINAPSE_TEST_CH_URL")
+	teiURL := os.Getenv("GINAPSE_TEST_TEI_URL")
+	if chURL == "" || teiURL == "" {
+		t.Skip("set GINAPSE_TEST_CH_URL and GINAPSE_TEST_TEI_URL to run the clickhouse-tei e2e test")
+	}
+
+	t.Setenv("CLICKHOUSE_URL", chURL)
+	t.Setenv("CLICKHOUSE_DB", getenvDefault("GINAPSE_TEST_CH_DB", "ginapse"))
+	t.Setenv("CLICKHOUSE_USER", getenvDefault("GINAPSE_TEST_CH_USER", "default"))
+	t.Setenv("CLICKHOUSE_PASSWORD", os.Getenv("GINAPSE_TEST_CH_PASSWORD"))
+	t.Setenv("CLICKHOUSE_VECTOR_DIMS", "768")
+	t.Setenv("TEI_URL", teiURL)
+	t.Setenv("TEI_MODEL", getenvDefault("GINAPSE_TEST_TEI_MODEL", "BAAI/bge-base-en-v1.5"))
+	t.Setenv("TEI_DIMS", "768")
+
+	rt, err := buildRuntimeFor("clickhouse-tei")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.close()
+	if rt.sqlite != nil {
+		t.Fatal("clickhouse runtime must not expose a SQLite store")
+	}
+
+	project := "e2e-clickhouse-tei"
+	saved, err := rt.core.MemSave(core.MemSaveInput{
+		Title:   "ClickHouse TEI wiring",
+		Type:    core.ObsLearning,
+		Content: "ClickHouse stores rows and vectors, TEI embeds them",
+		Scope:   "project",
+		Project: project,
+		Privacy: core.PrivacyPublic,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		rt.sched.Wait()
+		_ = rt.core.Store().Delete(saved.ID, true)
+		_ = rt.core.Vectors().Delete([]string{saved.ID})
+	}()
+
+	rt.sched.Wait() // let the async TEI embedding land before querying
+	if _, found, err := rt.core.Store().GetByID(saved.ID); err != nil || !found {
+		t.Fatalf("GetByID found=%v, err=%v", found, err)
+	}
+	fts, err := rt.core.Store().Search("ClickHouse", core.SearchOpts{Project: new(project), Limit: 10})
+	if err != nil || len(fts) == 0 || fts[0].Obs.ID != saved.ID {
+		t.Fatalf("ClickHouse FTS search = %+v, err=%v", fts, err)
+	}
+
+	emb, err := rt.core.Embedder().Embed(&fts[0].Obs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(emb.Drawer) != 768 {
+		t.Fatalf("TEI embedding dims = %d, want 768", len(emb.Drawer))
+	}
+	matches, err := rt.core.Vectors().Query(emb.Drawer, "drawer", 5, 0, false)
+	if err != nil || len(matches) == 0 || matches[0].ID != saved.ID {
+		t.Fatalf("ClickHouse vector query = %+v, err=%v", matches, err)
+	}
+	if matches[0].Score < 0.99 {
+		t.Fatalf("identical vector scored %v, want ~1", matches[0].Score)
+	}
+	if _, err := rt.core.MemSearch(core.MemSearchInput{Query: "ClickHouse TEI", Project: new(project), Limit: 5}); err != nil {
+		t.Fatalf("MemSearch: %v", err)
+	}
+}
+
+func getenvDefault(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
+}
+
+// TestChdbSinAVX2ErrorClaro — chdb embebido en CPU sin AVX2 muere con SIGILL
+// (no recuperable); buildRuntime debe fallar con error claro ANTES de cargar
+// libchdb, nunca con SIGILL.
+func TestChdbSinAVX2ErrorClaro(t *testing.T) {
+	t.Setenv("GINAPSE_BACKEND", "chdb")
+	old := cpuHasAVX2
+	cpuHasAVX2 = func() bool { return false }
+	defer func() { cpuHasAVX2 = old }()
+	_, err := buildRuntime()
+	if err == nil {
+		t.Fatal("chdb sin AVX2 debe devolver error, no arrancar")
+	}
+	if !strings.Contains(err.Error(), "AVX2") {
+		t.Fatalf("error debe nombrar AVX2: %v", err)
+	}
+}
+
+// TestDefaultBackendDuckDBTEI — el default ya no es chdb (evita el SIGILL en
+// CPUs sin AVX2): GINAPSE_BACKEND vacío → duckdb-tei.
+func TestDefaultBackendDuckDB(t *testing.T) {
+	t.Setenv("GINAPSE_BACKEND", "")
+	if got := backendName(); got != "duckdb" {
+		t.Fatalf("default backend = %q, want duckdb-tei", got)
 	}
 }

@@ -68,7 +68,12 @@ func Start(c *core.GinapseCore, cfg Config, sched scheduler) error {
 	// Each SSE session gets its own MCP server instance (TS: createMcpServer
 	// inside the /mcp GET handler).
 	sse := mcpsdk.NewSSEHandler(func(*http.Request) *mcpsdk.Server {
-		return mcpserver.NewServer(c)
+		srv, err := mcpserver.NewServer(c)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "[ginapse/httpapi] mcp schema: %v\n", err)
+			return mcpsdk.NewServer(&mcpsdk.Implementation{Name: "ginapse", Version: "err"}, nil)
+		}
+		return srv
 	}, nil)
 
 	mux := http.NewServeMux()

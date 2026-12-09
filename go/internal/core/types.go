@@ -30,6 +30,7 @@ type Observation struct {
 	LastAccessed  int64   `json:"last_accessed"`
 	ArchivedAt    *int64  `json:"archived_at"`
 	SupersededBy  *string `json:"superseded_by"`
+	ParentID      *string `json:"parent_id,omitempty"` // Fase 12 — parent document of a chunk
 	DuplicateCnt  int64   `json:"duplicate_count"`
 	RevisionCnt   int64   `json:"revision_count"`
 	LastSeenAt    *int64  `json:"last_seen_at"`
@@ -158,6 +159,26 @@ type SearchOpts struct {
 	IncludeArchived bool
 	Limit           int // 0 → caller default
 	Since           int64
+	// Metadata filters (Fase 12): match on observation fields.
+	Room     *string
+	Agent    *string
+	TopicKey *string
+}
+
+// MetadataFilters — non-nil metadata filters of SearchOpts as field/value pairs,
+// for stores that build WHERE clauses dynamically.
+func (o SearchOpts) MetadataFilters() map[string]string {
+	m := map[string]string{}
+	if o.Room != nil {
+		m["room"] = *o.Room
+	}
+	if o.Agent != nil {
+		m["agent"] = *o.Agent
+	}
+	if o.TopicKey != nil {
+		m["topic_key"] = *o.TopicKey
+	}
+	return m
 }
 
 type SearchResult struct {
@@ -206,6 +227,8 @@ type CompactResult struct {
 	Strength        float64         `json:"strength"`
 	CreatedAt       int64           `json:"created_at"`
 	RelationContext string          `json:"relation_context,omitempty"`
+	ParentID        *string         `json:"parent_id,omitempty"` // Fase 12 — parent document of a chunk
+	Sources         []string        `json:"sources,omitempty"`
 }
 
 // jsonOptString — string | absent (never null).
@@ -282,6 +305,8 @@ type MemSearchInput struct {
 	ExpandEpisode bool
 	Detail        string
 	Room          *string // v0.7 — room-scoped post-filter
+	Agent         *string // Fase 12 — metadata filter
+	TopicKey      *string // Fase 12 — metadata filter
 }
 
 // v0.7 — ginapse:// navigation (OpenViking-inspired)

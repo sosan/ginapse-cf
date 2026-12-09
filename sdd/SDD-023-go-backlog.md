@@ -133,18 +133,16 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   dims evita parsear ~5KB de texto por query. `HexString` como tipo de param
   no existe en CH 25.8 → param `String`. Verificado en 25.8.33.6: el índice
   HNSW sigue aplicándose (`EXPLAIN indexes=1` → `vector_similarity`).
-- BFloat16 descartado: cambiar el tipo de columna rompe tablas existentes y
-  la ganancia con rescoring es menor.
+- BFloat16 descartado con datos (ver 5f): pierde recall, no gana.
 
-## 5f. Vectores BFloat16 en CH (dev: tablas rotas OK) ✅
-- Columna `vector Array(BFloat16)` en `vectors_<level>` (mitad de memoria que
-  Float32). `ensureANNIndexes` detecta el tipo viejo vía `system.columns`
-  (en 25.8 la columna es `type`, no `data_type`) y en dev hace DROP+CREATE.
-- Query: vector viaja como hex BFloat16 LE (float32 bits>>16, 2 bytes/elem) →
-  `reinterpret(unhex({vec:String}), 'Array(BFloat16)')`. Verificado en
-  25.8.33.6: índice HNSW se sigue aplicando (`EXPLAIN indexes=1` →
-  `vector_similarity GRANULARITY`) y cosineDistance funciona con BFloat16.
-- INSERT con []float64 castea solo a Array(BFloat16) vía JSONEachRow.
+## 5f. Vectores BFloat16 en CH ❌ revertido (2026-12-10, datos CI)
+- Probado en CI LoCoMo (samples=10, k=200): run 48419222091 con `ann=0`
+  (scan exacto + BFloat16) dio R@50 52.66% / MRR 0.0981 vs base Float32
+  scan exacto R@50 64.69% / MRR 0.3305 — la pérdida es de BFloat16, no del
+  índice HNSW (HNSW+BFloat16 dio 53.19%/0.0930, igual al scan exacto).
+- Revertido a `Array(Float32)` (commit c468501): `vectorLiteral` envía
+  float32 LE 4 bytes, DDL `Array(Float32)`, detección de tipo viejo dropea
+  tablas BFloat16 en dev. Suite local verde + integración CH OK.
 
 ## 6. No es trabajo pendiente
 

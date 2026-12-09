@@ -506,21 +506,20 @@ func floatBits(value float64) (uint32, error) {
 // reinterpreta en CH: reinterpret(unhex(...), 'Array(Float32)'). Evita
 // parsear ~5KB de texto por query con vectores de 768 dims.
 func (s *Store) vectorLiteral(embedding []float64) (string, string, error) {
-	buf := make([]byte, 2*len(embedding))
+	buf := make([]byte, 4*len(embedding))
 	for i, value := range embedding {
 		bits, err := floatBits(value)
 		if err != nil {
 			return "", "", err
 		}
-		binary.LittleEndian.PutUint16(buf[2*i:], uint16(bits>>16))
+		binary.LittleEndian.PutUint32(buf[4*i:], bits)
 	}
 	hex := hex.EncodeToString(buf)
-	return "reinterpret(unhex({vec:String}), 'Array(BFloat16)')", hex, nil
+	return "reinterpret(unhex({vec:String}), 'Array(Float32)')", hex, nil
 }
 
-// vectorTableDDL — tabla de vectores por nivel (BFloat16: mitad de memoria
-// que Float32; en dev las tablas viejas con otro tipo se dropean, ver
-// ensureANNIndexes).
+// vectorTableDDL — tabla de vectores por nivel. En dev las tablas viejas con
+// otro tipo de columna se dropean, ver ensureANNIndexes).
 func vectorTableDDL(level string) string {
 	return fmt.Sprintf(`CREATE TABLE IF NOT EXISTS vectors_%s
 		(
@@ -528,7 +527,7 @@ func vectorTableDDL(level string) string {
 			project LowCardinality(String) DEFAULT '',
 			content_hash String DEFAULT '',
 			model String DEFAULT '',
-			vector Array(BFloat16),
+			vector Array(Float32),
 			updated_at Int64 DEFAULT 0,
 			INDEX idx_project project TYPE bloom_filter(0.01) GRANULARITY 1
 		)
@@ -551,15 +550,15 @@ func (s *Store) ensureANNIndexes() error {
 	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
 		table := vectorTables[level]
-		// Dev: si la columna vector no es Array(BFloat16) (install viejo con
-		// Float32), dropear y recrear la tabla (datos disposable en dev).
+		// Dev: si la columna vector no es Array(Float32) (install viejo con
+		// BFloat16), dropear y recrear la tabla (datos disposable en dev).
 		colRows, err := s.selectMaps(
 			"SELECT type AS data_type FROM system.columns WHERE database = {db:String} AND table = {t:String} AND name = 'vector'",
 			map[string]string{"db": s.database, "t": table})
 		if err != nil {
 			return err
 		}
-		if len(colRows) > 0 && toString(colRows[0]["data_type"]) != "Array(BFloat16)" {
+		if len(colRows) > 0 && toString(colRows[0]["data_type"]) != "Array(Float32)" {
 			if err := s.exec("DROP TABLE "+table, nil); err != nil {
 				return err
 			}

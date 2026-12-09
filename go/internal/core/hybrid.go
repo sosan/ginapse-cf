@@ -15,6 +15,10 @@ type HybridV4Input struct {
 	Vectors        Vectors
 	Now            func() int64
 	Limit          int
+	// Metadata filters (Fase 12) — applied at the store level.
+	Room     *string
+	Agent    *string
+	TopicKey *string
 }
 
 type ScoredResult struct {
@@ -33,6 +37,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	// ── Run signals: FTS + semantic + preferences ───────────────────
 	ftsResults, err := input.Store.Search(query, SearchOpts{
 		Project: project, Limit: 20, IncludeArchived: false,
+		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 	})
 	if err != nil {
 		return nil, err
@@ -63,6 +68,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 				Project: project,
 				Limit:   30,
 				Since:   anchor.CreatedAt - 7*86400000,
+				Room:    input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 			})
 			if err != nil {
 				return nil, err

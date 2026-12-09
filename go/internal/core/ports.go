@@ -56,6 +56,19 @@ type Embedder interface {
 	Dims() int64
 }
 
+// RerankDoc — candidato a re-rankear (cross-encoder lee el texto, no el ID).
+type RerankDoc struct {
+	ID   string
+	Text string
+}
+
+// Reranker — cross-encoder opcional (p. ej. TEI /rerank). Devuelve un score
+// por documento, en el mismo orden que docs. El rerank ocurre en Go, después
+// del RRF del hybrid; ClickHouse no participa.
+type Reranker interface {
+	Rerank(query string, docs []RerankDoc) ([]float64, error)
+}
+
 // VectorMeta — optional capability of a durable vector store: embedder
 // version stamping for drift detection (TS LanceDBStore.embedderVersion;
 // enrichment re_embed only acts when the stored version ≠ current).

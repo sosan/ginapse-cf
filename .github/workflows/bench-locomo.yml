@@ -60,6 +60,17 @@ jobs:
           --health-interval 10s
           --health-timeout 5s
           --health-retries 60
+      tei-rerank:
+        image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.7.4
+        env:
+          MODEL_ID: BAAI/bge-reranker-base
+        ports:
+          - 8092:80
+        options: >-
+          --health-cmd "curl -sf http://127.0.0.1:80/health || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 60
 
     steps:
       - uses: actions/checkout@v4
@@ -88,13 +99,15 @@ jobs:
             https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
           python3 -c "import json;d=json.load(open('/home/runner/locomo10.json'));print('muestras:',len(d),'qa:',sum(len(x['qa']) for x in d))"
 
-      - name: Wait for TEI model load
+      - name: Wait for TEI models load
         run: |
-          for i in $(seq 1 60); do
-            if curl -sf http://localhost:8091/health > /dev/null; then echo "tei ready"; exit 0; fi
-            sleep 10
+          for port in 8091 8092; do
+            for i in $(seq 1 60); do
+              if curl -sf http://localhost:$port/health > /dev/null; then echo "tei :$port ready"; break; fi
+              sleep 10
+            done
+            curl -sf http://localhost:$port/health > /dev/null || { echo "tei :$port did not become ready" >&2; exit 1; }
           done
-          echo "tei did not become ready" >&2; exit 1
 
       - name: Run LoCoMo benchmark
         env:
@@ -106,6 +119,9 @@ jobs:
           TEI_URL: http://localhost:8091
           TEI_MODEL: BAAI/bge-base-en-v1.5
           TEI_DIMS: '768'
+          CLICKHOUSE_VECTOR_DIMS: '768'
+          TEI_RERANK_URL: http://localhost:8092
+          GINAPSE_RERANK: '1'
         run: |
           /home/runner/ginapse eval-locomo --data /home/runner/locomo10.json --samples ${{ inputs.samples }} --k ${{ inputs.k }} \
             2> /home/runner/locomo-stderr.log | tee /home/runner/locomo-report.json

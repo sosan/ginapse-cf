@@ -328,6 +328,12 @@ func buildLocalRuntime() (*backendRuntime, error) {
 	// constructor arg; prod wiring mirrors that (fixture mode passes none).
 	wm := workingmem.New()
 	c := core.NewGinapseCore(st, vectors, embedder, asched, wm)
+	// Rerank cross-encoder en el hybrid (post-RRF, en Go): solo si el embedder
+	// lo soporta (TEI /rerank) y GINAPSE_RERANK != "0".
+	if r, ok := embedder.(core.Reranker); ok && os.Getenv("GINAPSE_RERANK") == "1" {
+		c.SetReranker(r)
+		fmt.Fprintf(os.Stderr, "[ginapse-go] reranker habilitado (%s)\n", embedder.ModelID())
+	}
 	// Fase 7: decision engine from env (default heuristic; jev only when
 	// GINAPSE_DECISIONS=jev — guardrail 2).
 	c.SetDecisionEngine(buildDecisionEngine(embedder))
@@ -388,6 +394,9 @@ func buildSelfHostedRuntime() (*backendRuntime, error) {
 	asched := schedpkg.NewAsync()
 	wm := workingmem.New()
 	c := core.NewGinapseCore(pg, vec, embedder, asched, wm)
+	if r, ok := embedder.(core.Reranker); ok && os.Getenv("GINAPSE_RERANK") == "1" {
+		c.SetReranker(r)
+	}
 	c.SetDecisionEngine(buildDecisionEngine(embedder))
 	fmt.Fprintf(os.Stderr, "[ginapse-go] selfhosted backend: postgres + qdrant (%dd, %s)\n", dims, embedder.ModelID())
 	// Keep every adapter's idempotent close: there is nothing to flush, but

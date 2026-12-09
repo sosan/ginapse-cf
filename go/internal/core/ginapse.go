@@ -33,6 +33,7 @@ type GinapseCore struct {
 	embedder Embedder
 
 	scheduler      Scheduler
+	reranker       Reranker
 	consolidator   *ConsolidationPipeline
 	reconstructor  *EpisodeReconstructor
 	graphRetriever *GraphRetriever
@@ -57,6 +58,9 @@ type WorkingMemoryPort = workingmem.IWorkingMemory
 // NewGinapseCore — TS constructor takes an optional IWorkingMemory as 5th
 // parameter; the variadic mirrors that (nil → none, fixture mode passes
 // nothing).
+// SetReranker — habilita el rerank cross-encoder en el hybrid (post-RRF).
+func (c *GinapseCore) SetReranker(r Reranker) { c.reranker = r }
+
 func NewGinapseCore(store Store, vectors Vectors, embedder Embedder, scheduler Scheduler, workingMemory ...WorkingMemoryPort) *GinapseCore {
 	c := &GinapseCore{
 		store:          store,
@@ -379,6 +383,7 @@ func (c *GinapseCore) MemSearchFlat(input MemSearchInput) ([]CompactResult, erro
 		Query: input.Query, QueryEmbedding: queryEmbedding, Project: input.Project,
 		Store: c.store, Vectors: c.vectors, Now: timeNowMs, Limit: int(orDefaultInt64(input.Limit, 10)),
 		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
+		Reranker: c.reranker, RerankTopN: 50,
 	})
 	if err != nil {
 		return nil, err

@@ -37,6 +37,7 @@ type Store struct {
 	q        Querier
 	database string
 	dims     int
+	ann      bool // índice HNSW vector_similarity activo en vectors_*
 }
 
 // Open connects over the ClickHouse HTTP API, verifies connectivity and
@@ -256,8 +257,13 @@ func (s *Store) EnsureSchema() error {
 			ENGINE = ReplacingMergeTree(updated_at)
 			ORDER BY obs_id
 			SETTINGS index_granularity = 512`, level),
-			fmt.Sprintf("ALTER TABLE vectors_%s DROP INDEX IF EXISTS ann_idx", level),
 		)
+	}
+	// Índice ANN HNSW nativo (CH >= 25.8) cuando las dims son fijas: el query
+	// vectorial pasa a ORDER BY cosineDistance LIMIT k sin GROUP BY y CH usa
+	// el índice con rescoring por defecto.
+	if err := s.ensureANNIndexes(); err != nil {
+		return err
 	}
 	statements = append(statements,
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS saliency Float32 DEFAULT 0.5",
@@ -526,6 +532,45 @@ func (s *Store) vectorLiteral(embedding []float64) (string, error) {
 	}
 	b.WriteByte(']')
 	return b.String(), nil
+}
+
+// ensureANNIndexes — crea el índice vector_similarity('hnsw') en cada tabla
+// vectors_<level> si s.dims > 0. Si el índice existe con otras dims (cambió
+// el embedder), se dropea y se recrea. Activa s.ann.
+func (s *Store) ensureANNIndexes() error {
+	if s.dims <= 0 {
+		return nil
+	}
+	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
+	for _, level := range []string{"root", "wing", "room", "drawer"} {
+		table := vectorTables[level]
+		// system.indexes no existe en CH 25.8: los índices secundarios viven
+		// en el create_table_query de system.tables.
+		rows, err := s.selectMaps(
+			"SELECT create_table_query AS def FROM system.tables WHERE database = {db:String} AND name = {t:String}",
+			map[string]string{"db": s.database, "t": table})
+		if err != nil {
+			return err
+		}
+		def := ""
+		if len(rows) > 0 {
+			def = toString(rows[0]["def"])
+		}
+		has := strings.Contains(def, "ann_idx")
+		if has && strings.Contains(def, fmt.Sprintf("%d", s.dims)) {
+			continue // dims correctas, índice ya existe
+		}
+		if has {
+			if err := s.exec("ALTER TABLE "+table+" DROP INDEX ann_idx", nil); err != nil {
+				return err
+			}
+		}
+		if err := s.exec(fmt.Sprintf("ALTER TABLE %s ADD INDEX ann_idx vector TYPE %s", table, want), nil); err != nil {
+			return err
+		}
+	}
+	s.ann = true
+	return nil
 }
 
 var vectorTables = map[string]string{

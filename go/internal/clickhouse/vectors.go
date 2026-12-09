@@ -78,28 +78,45 @@ func (s *Store) queryVector(embedding []float64, level string, topK int, thresho
 		return nil, err
 	}
 	distance := fmt.Sprintf("1 - cosineDistance(vector, %s::Array(Float32))", literal)
-	// GROUP BY obs_id with argMax(..., updated_at): ReplacingMergeTree rows
-	// from before a merge (or a pending lightweight DELETE) are still visible
-	// without FINAL, and a stale vector would otherwise win with distance 0.
-	// argMax keeps the score of the newest version per observation.
-	query := fmt.Sprintf("SELECT obs_id, argMax(%s, updated_at) AS score FROM %s", distance, table)
 	params := map[string]string{"k": fmt.Sprint(topK)}
-	if hasThreshold {
-		query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
-		params["threshold"] = fmt.Sprintf("%g", threshold)
+	var query string
+	if s.ann {
+		// Con índice HNSW: ORDER BY sobre la función de distancia del índice
+		// (sin GROUP BY, que impediría usarlo). CH aplica el índice con
+		// rescoring por defecto. Filas stale pre-merge pueden aparecer
+		// duplicadas → dedup en Go (primera aparición = mejor score).
+		query = fmt.Sprintf("SELECT obs_id, %s AS score FROM %s", distance, table)
+		if hasThreshold {
+			query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
+			params["threshold"] = fmt.Sprintf("%g", threshold)
+		}
+		query += " ORDER BY cosineDistance(vector, " + literal + "::Array(Float32)) ASC LIMIT {k:UInt64}"
+	} else {
+		// Sin índice ANN: scan exacto. GROUP BY obs_id with argMax(...,
+		// updated_at): ReplacingMergeTree rows from before a merge (or a
+		// pending lightweight DELETE) are still visible without FINAL, and a
+		// stale vector would otherwise win with distance 0. argMax keeps the
+		// score of the newest version per observation.
+		query = fmt.Sprintf("SELECT obs_id, argMax(%s, updated_at) AS score FROM %s", distance, table)
+		if hasThreshold {
+			query += fmt.Sprintf(" WHERE %s >= {threshold:Float64}", distance)
+			params["threshold"] = fmt.Sprintf("%g", threshold)
+		}
+		query += " GROUP BY obs_id ORDER BY score DESC LIMIT {k:UInt64}"
 	}
-	query += " GROUP BY obs_id ORDER BY score DESC LIMIT {k:UInt64}"
 
 	rows, err := s.selectMaps(query, params)
 	if err != nil {
 		return nil, err
 	}
+	seen := map[string]bool{}
 	out := make([]core.VectorMatch, 0, len(rows))
 	for _, row := range rows {
 		id := toString(row["obs_id"])
-		if id == "" {
+		if id == "" || (s.ann && seen[id]) {
 			continue
 		}
+		seen[id] = true
 		out = append(out, core.VectorMatch{ID: id, Score: toFloat64(row["score"])})
 	}
 	return out, nil

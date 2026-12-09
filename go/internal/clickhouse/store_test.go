@@ -286,10 +286,25 @@ func TestVectorQueryUsesCosineAndThreshold(t *testing.T) {
 	if !strings.Contains(fake.lastSQL, "cosineDistance") || !strings.Contains(fake.lastSQL, "vectors_drawer") {
 		t.Fatalf("query = %s", fake.lastSQL)
 	}
-	// argMax(..., updated_at): a stale pre-merge row must not win with
-	// distance 0 when the observation was re-embedded (no FINAL on vectors).
+	// Con índice ANN (s.ann=true tras EnsureSchema con dims): ORDER BY sobre
+	// la función de distancia del índice, sin GROUP BY (dedup en Go).
+	if !s.ann {
+		t.Fatalf("ann should be enabled after EnsureSchema with VectorDims")
+	}
+	if !strings.Contains(fake.lastSQL, "ORDER BY cosineDistance(vector,") || strings.Contains(fake.lastSQL, "GROUP BY") {
+		t.Fatalf("ANN query must order by index distance without GROUP BY: %s", fake.lastSQL)
+	}
+
+	// Sin índice ANN: scan exacto con argMax(..., updated_at) — a stale
+	// pre-merge row must not win with distance 0 when the observation was
+	// re-embedded (no FINAL on vectors).
+	s.ann = false
+	fake.lastSQL = ""
+	if _, err := s.queryVector([]float64{0.1, 0.2, 0.3}, "drawer", 4, 0.5, true); err != nil {
+		t.Fatal(err)
+	}
 	if !strings.Contains(fake.lastSQL, "argMax(") || !strings.Contains(fake.lastSQL, "updated_at") {
-		t.Fatalf("query must dedup by newest version: %s", fake.lastSQL)
+		t.Fatalf("exact query must dedup by newest version: %s", fake.lastSQL)
 	}
 }
 

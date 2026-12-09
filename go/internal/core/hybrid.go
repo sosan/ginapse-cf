@@ -19,6 +19,9 @@ type HybridV4Input struct {
 	Room     *string
 	Agent    *string
 	TopicKey *string
+	// Reranker opcional: reordena el top-N tras el RRF (en Go, no en CH).
+	Reranker   Reranker
+	RerankTopN int // 0 → 50
 }
 
 type ScoredResult struct {
@@ -206,6 +209,35 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	sort.SliceStable(scored, func(i, j int) bool { return scored[i].Score > scored[j].Score })
 	if len(scored) > limit {
 		scored = scored[:limit]
+	}
+	// ── Rerank (cross-encoder, en Go) sobre el top-N ────────────────
+	if input.Reranker != nil && len(scored) > 0 {
+		topN := input.RerankTopN
+		if topN <= 0 {
+			topN = 50
+		}
+		if topN > len(scored) {
+			topN = len(scored)
+		}
+		head := scored[:topN]
+		docs := make([]RerankDoc, len(head))
+		for i, r := range head {
+			docs[i] = RerankDoc{ID: r.Obs.ID, Text: r.Obs.Title + "\n" + r.Obs.Content}
+		}
+		scores, err := input.Reranker.Rerank(query, docs)
+		if err != nil {
+			return nil, err
+		}
+		if len(scores) == len(head) {
+			reranked := make([]ScoredResult, len(head))
+			copy(reranked, head)
+			for i := range reranked {
+				reranked[i].Score = scores[i]
+				reranked[i].Sources = append(append([]string{}, reranked[i].Sources...), "rerank")
+			}
+			sort.SliceStable(reranked, func(i, j int) bool { return reranked[i].Score > reranked[j].Score })
+			copy(scored, reranked)
+		}
 	}
 	return scored, nil
 }

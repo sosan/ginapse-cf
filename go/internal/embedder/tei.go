@@ -31,10 +31,13 @@ const (
 )
 
 type TEI struct {
-	URL    string
-	Model  string
-	dims   int
-	client http.Client
+	URL   string
+	Model string
+	dims  int
+	// rerankURL — instancia TEI con modelo reranker (p. ej. bge-reranker-base).
+	// Vacío → mismo URL (solo si el modelo servido soporta /rerank).
+	rerankURL string
+	client    http.Client
 }
 
 // NewTEI reads TEI_URL / TEI_MODEL / TEI_DIMS (with GINAPSE_ prefixed
@@ -54,11 +57,16 @@ func NewTEI() *TEI {
 			dims = parsed
 		}
 	}
+	rerankURL := envFirst("TEI_RERANK_URL", "GINAPSE_TEI_RERANK_URL")
+	if rerankURL == "" {
+		rerankURL = url
+	}
 	return &TEI{
-		URL:    strings.TrimRight(url, "/"),
-		Model:  model,
-		dims:   dims,
-		client: http.Client{Timeout: 120 * time.Second}, // textos largos en CPU pueden tardar >30s
+		URL:       strings.TrimRight(url, "/"),
+		Model:     model,
+		dims:      dims,
+		rerankURL: strings.TrimRight(rerankURL, "/"),
+		client:    http.Client{Timeout: 120 * time.Second}, // textos largos en CPU pueden tardar >30s
 	}
 }
 
@@ -103,6 +111,43 @@ func (t *TEI) EmbedQuery(text string, _ map[string]any) ([]float64, error) {
 		return nil, fmt.Errorf("tei: empty response")
 	}
 	return vectors[0], nil
+}
+
+// Rerank — POST /rerank (cross-encoder bge-reranker). Devuelve un score por
+// documento, en el mismo orden que docs.
+func (t *TEI) Rerank(query string, docs []core.RerankDoc) ([]float64, error) {
+	documents := make([]string, len(docs))
+	for i, d := range docs {
+		documents[i] = d.Text
+	}
+	payload, err := json.Marshal(map[string]any{"query": query, "documents": documents})
+	if err != nil {
+		return nil, err
+	}
+	resp, err := t.client.Post(t.rerankURL+"/rerank", "application/json", bytes.NewReader(payload))
+	if err != nil {
+		return nil, fmt.Errorf("tei rerank: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return nil, fmt.Errorf("tei rerank: %s: %s", resp.Status, strings.TrimSpace(string(body)))
+	}
+	// TEI devuelve [{index, score}, ...]; se ordena por index.
+	var raw []struct {
+		Index int     `json:"index"`
+		Score float64 `json:"score"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("tei rerank: decode: %w", err)
+	}
+	scores := make([]float64, len(docs))
+	for _, r := range raw {
+		if r.Index >= 0 && r.Index < len(scores) {
+			scores[r.Index] = r.Score
+		}
+	}
+	return scores, nil
 }
 
 // HealthCheck — GET /info; returns the served model and server version.

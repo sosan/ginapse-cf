@@ -1,0 +1,120 @@
+name: Benchmark LoCoMo (Go)
+
+# Benchmark público: ingeste del dataset LoCoMo
+# (snap-research/locomo, 10 conversaciones / ~1.986 preguntas con evidencia)
+# en ClickHouse + TEI (bge-base-en-v1.5) y mide R@1 / R@50 / R@200 / MRR / P@50
+# con `ginapse eval-locomo`.
+#
+# Manual: Actions → Benchmark LoCoMo → Run workflow (inputs opcionales).
+# El resultado JSON se sube como artifact `locomo-report`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      samples:
+        description: 'Nº de muestras LoCoMo (1-10; 10 = dataset completo)'
+        required: false
+        default: '10'
+      k:
+        description: 'Límite de recuperación (k)'
+        required: false
+        default: '200'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bench-locomo
+  cancel-in-progress: true
+
+jobs:
+  bench:
+    name: LoCoMo R@k/MRR (clickhouse + tei)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      TMPDIR: /home/runner/tmp
+    services:
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.8
+        env:
+          CLICKHOUSE_DB: ginapse
+          CLICKHOUSE_USER: ginapse
+          CLICKHOUSE_PASSWORD: changeme
+          CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+        ports:
+          - 8123:8123
+        options: >-
+          --health-cmd "wget -qO- http://127.0.0.1:8123/ping || exit 1"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      tei:
+        image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.7.4
+        env:
+          MODEL_ID: BAAI/bge-base-en-v1.5
+        ports:
+          - 8091:80
+        options: >-
+          --health-cmd "curl -sf http://127.0.0.1:80/health || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: go/go.mod
+
+      - name: Cache TEI tokenizer/model dir
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/tei-data
+          key: tei-bge-base-${{ github.run_id }}
+
+      - name: Build ginapse (slim, ClickHouse vía HTTP)
+        working-directory: go
+        run: |
+          mkdir -p "$TMPDIR"
+          go build -o /home/runner/ginapse ./cmd/ginapse
+
+      - name: Download LoCoMo dataset
+        run: |
+          curl -sL -o /home/runner/locomo10.json \
+            https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
+          python3 -c "import json;d=json.load(open('/home/runner/locomo10.json'));print('muestras:',len(d),'qa:',sum(len(x['qa']) for x in d))"
+
+      - name: Wait for TEI model load
+        run: |
+          for i in $(seq 1 60); do
+            if curl -sf http://localhost:8091/health > /dev/null; then echo "tei ready"; exit 0; fi
+            sleep 10
+          done
+          echo "tei did not become ready" >&2; exit 1
+
+      - name: Run LoCoMo benchmark
+        env:
+          GINAPSE_BACKEND: clickhouse-tei
+          CLICKHOUSE_URL: http://localhost:8123
+          CLICKHOUSE_DB: ginapse
+          CLICKHOUSE_USER: ginapse
+          CLICKHOUSE_PASSWORD: changeme
+          TEI_URL: http://localhost:8091
+          TEI_MODEL: BAAI/bge-base-en-v1.5
+          TEI_DIMS: '768'
+        run: |
+          /home/runner/ginapse eval-locomo --data /home/runner/locomo10.json --samples ${{ inputs.samples }} --k ${{ inputs.k }} \
+            2> /home/runner/locomo-stderr.log | tee /home/runner/locomo-report.json
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: locomo-report
+          path: |
+            /home/runner/locomo-report.json
+            /home/runner/locomo-stderr.log
+          retention-days: 30

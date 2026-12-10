@@ -51,9 +51,28 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		return nil, err
 	}
 
-	semanticMatches, err := input.Vectors.Query(queryEmbedding, "drawer", candLimit, 0, false)
-	if err != nil {
-		return nil, err
+	semanticMatches := []VectorMatch{}
+	// Semántica multi-nivel: drawer (contenido) + room (topic/título) + root
+	// (todo). Los 3 índices ya existen por obs; antes solo se usaba drawer.
+	levelScores := map[string]float64{}
+	for _, level := range []string{"drawer", "room", "root"} {
+		matches, err := input.Vectors.Query(queryEmbedding, level, candLimit, 0, false)
+		if err != nil {
+			return nil, err
+		}
+		for i, m := range matches {
+			levelScores[m.ID] += 1 / (rrfK + float64(i+1))
+		}
+		semanticMatches = append(semanticMatches, matches...)
+	}
+	lvlPairs := make([]scorePair, 0, len(levelScores))
+	for id, sc := range levelScores {
+		lvlPairs = append(lvlPairs, scorePair{id: id, score: sc})
+	}
+	sort.SliceStable(lvlPairs, func(i, j int) bool { return lvlPairs[i].score > lvlPairs[j].score })
+	semanticRank := map[string]int{}
+	for i, p := range lvlPairs {
+		semanticRank[p.id] = i + 1
 	}
 
 	var preferences []PreferencePattern
@@ -145,10 +164,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	for i, r := range ftsResults {
 		ftsRank[r.Obs.ID] = i + 1
 	}
-	semanticRank := map[string]int{}
-	for i, m := range semanticMatches {
-		semanticRank[m.ID] = i + 1
-	}
+	// semanticRank ya construido arriba (fusión multi-nivel drawer+room+root)
 	// temporal: sort by score desc (TS [...map.entries()].sort — stable,
 	// entries iterate insertion order)
 	pairs := temporalScores.entries()

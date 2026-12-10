@@ -327,9 +327,15 @@ func (s *Store) EnsureSchema() error {
 			return fmt.Errorf("clickhouse schema: %w", err)
 		}
 	}
-	// Índice ANN HNSW nativo (CH >= 25.8) cuando las dims son fijas, tras
-	// crear todas las tablas. Un fallo aquí no rompe el startup: el query
-	// vectorial cae a scan exacto (s.ann=false).
+	// Tipo de columna vector (siempre, también con NO_ANN): en dev una
+	// tabla vieja con otro tipo se dropea y se recrea. Después, índice ANN
+	// HNSW nativo (CH >= 25.8) cuando las dims son fijas. Un fallo aquí no
+	// rompe el startup: el query vectorial cae a scan exacto (s.ann=false).
+	if s.dims > 0 {
+		if err := s.ensureVectorColumnType(); err != nil {
+			return err
+		}
+	}
 	if err := s.ensureANNIndexes(); err != nil {
 		s.ann = false
 	}
@@ -540,18 +546,13 @@ func (s *Store) createVectorTable(level string) error {
 	return s.exec(vectorTableDDL(level), nil)
 }
 
-// ensureANNIndexes — crea el índice vector_similarity('hnsw') en cada tabla
-// vectors_<level> si s.dims > 0. Si el índice existe con otras dims (cambió
-// el embedder), se dropea y se recrea. Activa s.ann.
-func (s *Store) ensureANNIndexes() error {
-	if s.dims <= 0 || os.Getenv("CLICKHOUSE_NO_ANN") == "1" {
-		return nil
-	}
-	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
+// ensureVectorColumnType — en dev, si la columna vector de alguna tabla
+// vectors_<level> no es Array(Float32) (install viejo con otro tipo), dropea
+// y recrea la tabla (datos disposable en dev). Siempre corre cuando hay dims
+// fijas, también con CLICKHOUSE_NO_ANN=1.
+func (s *Store) ensureVectorColumnType() error {
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
 		table := vectorTables[level]
-		// Dev: si la columna vector no es Array(Float32) (install viejo con
-		// BFloat16), dropear y recrear la tabla (datos disposable en dev).
 		colRows, err := s.selectMaps(
 			"SELECT type AS data_type FROM system.columns WHERE database = {db:String} AND table = {t:String} AND name = 'vector'",
 			map[string]string{"db": s.database, "t": table})
@@ -566,6 +567,20 @@ func (s *Store) ensureANNIndexes() error {
 				return err
 			}
 		}
+	}
+	return nil
+}
+
+// ensureANNIndexes — crea el índice vector_similarity('hnsw') en cada tabla
+// vectors_<level> si s.dims > 0. Si el índice existe con otras dims (cambió
+// el embedder), se dropea y se recrea. Activa s.ann.
+func (s *Store) ensureANNIndexes() error {
+	if s.dims <= 0 || os.Getenv("CLICKHOUSE_NO_ANN") == "1" {
+		return nil
+	}
+	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
+	for _, level := range []string{"root", "wing", "room", "drawer"} {
+		table := vectorTables[level]
 		// system.indexes no existe en CH 25.8: los índices secundarios viven
 		// en el create_table_query de system.tables.
 		rows, err := s.selectMaps(

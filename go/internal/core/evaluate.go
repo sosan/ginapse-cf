@@ -51,16 +51,31 @@ func (c *GinapseCore) EvaluateRetrieval(cases []EvalCase, k int) (EvalResult, er
 			retrieved = append(retrieved, r.ID)
 			// Un episodio recuperado es contenedor de los turnos de su room:
 			// cuenta como hit por ellos (están dentro del episodio).
-			if r.Type == ObsEpisode && r.Room != nil && tc.Project != nil {
-				key := *tc.Project + "|" + *r.Room
+			if r.Type == ObsEpisode && tc.Project != nil {
+				room := ""
+				if r.Room != nil {
+					room = *r.Room
+				}
+				key := *tc.Project + "|" + room
 				ids, ok := episodeMembers[key]
 				if !ok {
-					members, err := c.store.GetObsByRoom(*r.Room, *tc.Project, 100000)
 					ids = []string{}
-					if err == nil {
-						for i := range members {
-							if members[i].Type != ObsEpisode {
-								ids = append(ids, members[i].ID)
+					if room == "" {
+						all, err := c.store.GetAll(*tc.Project, 100000)
+						if err == nil {
+							for i := range all {
+								if all[i].Type != ObsEpisode {
+									ids = append(ids, all[i].ID)
+								}
+							}
+						}
+					} else {
+						members, err := c.store.GetObsByRoom(room, *tc.Project, 100000)
+						if err == nil {
+							for i := range members {
+								if members[i].Type != ObsEpisode {
+									ids = append(ids, members[i].ID)
+								}
 							}
 						}
 					}

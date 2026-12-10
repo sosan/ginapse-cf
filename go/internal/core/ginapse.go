@@ -1804,6 +1804,67 @@ func (c *GinapseCore) MemConsolidate(project string, since *int64) (Consolidatio
 	return c.consolidator.Consolidate(project, sinceMs)
 }
 
+// episodeMinObs — nº mínimo de observaciones en un room para consolidar un
+// episodio. Igual que minGroupSize de la consolidación de beliefs.
+const episodeMinObs = 3
+
+// episodeMaxChars — tope del contenido del episodio (títulos + extractos).
+const episodeMaxChars = 4000
+
+// MemConsolidateEpisodes — consolida cada room del proyecto en un episodio
+// buscable: una observación tipo "episode" con topic_key room+"/episode"
+// (upsert idempotente) cuyo contenido agrega títulos y extractos de los
+// turnos del room. Al guardarse vía MemSave entra al índice vectorial y
+// HybridV4 lo recupera como cualquier otra observación. Responde las
+// queries de agréación multi-turno que un turno aislado no alcanza.
+func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
+	obs, err := c.store.GetAll(project, 0)
+	if err != nil {
+		return 0, err
+	}
+	byRoom := map[string][]Observation{}
+	for i := range obs {
+		if obs[i].Room == nil || *obs[i].Room == "" || obs[i].Type == ObsEpisode {
+			continue
+		}
+		byRoom[*obs[i].Room] = append(byRoom[*obs[i].Room], obs[i])
+	}
+	created := 0
+	for room, list := range byRoom {
+		if len(list) < episodeMinObs {
+			continue
+		}
+		sort.SliceStable(list, func(i, j int) bool { return list[i].CreatedAt < list[j].CreatedAt })
+		var b strings.Builder
+		b.WriteString("Episode summary of " + room + "\n")
+		for i := range list {
+			if b.Len() > episodeMaxChars {
+				break
+			}
+			b.WriteString("- " + list[i].Title + ": " + BuildExcerpt(list[i].Content, 160) + "\n")
+		}
+		tk := room + "/episode"
+		content := b.String()
+		if existing, ok, err := c.store.FindByTopicKey(tk, project, "project"); err == nil && ok && existing.Content == content {
+			continue // sin cambios: no re-embeddar
+		}
+		_, err := c.MemSave(MemSaveInput{
+			Title:    "Episode: " + room,
+			Type:     ObsEpisode,
+			Content:  content,
+			TopicKey: &tk,
+			Scope:    "project",
+			Project:  project,
+			Privacy:  "local",
+		})
+		if err != nil {
+			return created, err
+		}
+		created++
+	}
+	return created, nil
+}
+
 // ────────────────────────────────────────────
 // Internal: detect relations after a new save
 // ────────────────────────────────────────────

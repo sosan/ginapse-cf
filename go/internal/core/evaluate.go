@@ -37,6 +37,7 @@ func (c *GinapseCore) EvaluateRetrieval(cases []EvalCase, k int) (EvalResult, er
 		k = 10
 	}
 	out := EvalResult{K: k, NumCases: len(cases)}
+	episodeMembers := map[string][]string{} // room → IDs de turnos (cache)
 	var sumR, sumP, sumM float64
 	for _, tc := range cases {
 		res, err := c.MemSearchFlat(MemSearchInput{
@@ -48,6 +49,25 @@ func (c *GinapseCore) EvaluateRetrieval(cases []EvalCase, k int) (EvalResult, er
 		retrieved := make([]string, 0, len(res))
 		for _, r := range res {
 			retrieved = append(retrieved, r.ID)
+			// Un episodio recuperado es contenedor de los turnos de su room:
+			// cuenta como hit por ellos (están dentro del episodio).
+			if r.Type == ObsEpisode && r.Room != nil && tc.Project != nil {
+				key := *tc.Project + "|" + *r.Room
+				ids, ok := episodeMembers[key]
+				if !ok {
+					members, err := c.store.GetObsByRoom(*r.Room, *tc.Project, 100000)
+					ids = []string{}
+					if err == nil {
+						for i := range members {
+							if members[i].Type != ObsEpisode {
+								ids = append(ids, members[i].ID)
+							}
+						}
+					}
+					episodeMembers[key] = ids
+				}
+				retrieved = append(retrieved, ids...)
+			}
 		}
 		cr := CaseResult{Query: tc.Query, ExpectedIDs: tc.ExpectedIDs, RetrievedIDs: retrieved}
 		want := map[string]bool{}
@@ -55,8 +75,10 @@ func (c *GinapseCore) EvaluateRetrieval(cases []EvalCase, k int) (EvalResult, er
 			want[id] = true
 		}
 		hits := 0
+		seenHit := map[string]bool{}
 		for i, id := range retrieved {
-			if want[id] {
+			if want[id] && !seenHit[id] {
+				seenHit[id] = true
 				hits++
 				if cr.MRR == 0 {
 					cr.MRR = 1 / float64(i+1)

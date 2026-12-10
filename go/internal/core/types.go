@@ -65,9 +65,10 @@ const (
 	ObsDiscovery    ObsType = "discovery"
 	ObsLearning     ObsType = "learning"
 	ObsRationale    ObsType = "rationale"
+	ObsEpisode      ObsType = "episode"
 )
 
-var ObsTypes = []ObsType{ObsBugfix, ObsArchitecture, ObsDecision, ObsPattern, ObsConfig, ObsDiscovery, ObsLearning}
+var ObsTypes = []ObsType{ObsBugfix, ObsArchitecture, ObsDecision, ObsPattern, ObsConfig, ObsDiscovery, ObsLearning, ObsEpisode}
 
 type PrivacyLevel = string
 
@@ -421,6 +422,7 @@ var DecayProfiles = map[ObsType]DecayConfig{
 	"pattern":      {45, 1.6, 0.10},
 	"discovery":    {21, 1.3, 0.20},
 	"rationale":    {45, 1.5, 0.10},
+	"episode":      {180, 1.2, 0.05},
 }
 
 var TopicFamilies = map[ObsType]string{
@@ -431,6 +433,7 @@ var TopicFamilies = map[ObsType]string{
 	"config":       "config",
 	"discovery":    "discovery",
 	"learning":     "learning",
+	"episode":      "episode",
 }
 
 // ─────────────────────────────────────────────

@@ -275,7 +275,7 @@ func (s *Store) EnsureSchema() error {
 		// missing 'rationale'/'rationale_for' is actually replaced (verified on
 		// chDB 26.11; ADD IF NOT EXISTS alone leaves the stale CHECK in place).
 		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_type",
-		"ALTER TABLE observations ADD CONSTRAINT chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale')",
+		"ALTER TABLE observations ADD CONSTRAINT chk_type CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale','episode')",
 		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_scope",
 		"ALTER TABLE observations ADD CONSTRAINT chk_scope CHECK scope IN ('project','personal')",
 		"ALTER TABLE observations DROP CONSTRAINT IF EXISTS chk_privacy",

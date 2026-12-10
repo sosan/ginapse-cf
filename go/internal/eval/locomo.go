@@ -188,8 +188,14 @@ func drainTEIQueue() {
 			resp.Body.Close()
 			q := -1.0
 			for _, line := range strings.Split(string(body), "\n") {
+				name := ""
 				if strings.HasPrefix(line, "text_embeddings_inference_queue_size ") {
-					f, perr := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, "text_embeddings_inference_queue_size ")), 64)
+					name = "text_embeddings_inference_queue_size"
+				} else if strings.HasPrefix(line, "te_queue_size ") {
+					name = "te_queue_size"
+				}
+				if name != "" {
+					f, perr := strconv.ParseFloat(strings.TrimSpace(strings.TrimPrefix(line, name+" ")), 64)
 					if perr == nil {
 						q = f
 					}
@@ -292,6 +298,16 @@ func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bo
 			}
 			cases = append(cases, core.EvalCase{Query: q.Question, ExpectedIDs: ev, Project: &proj})
 		}
+	}
+	// Consolidación nativa del core: un episodio buscable por room (session_N)
+	// para las queries de agréación multi-turno.
+	for _, s := range samples {
+		proj := LoCoMoProject(s.SampleID)
+		n, err := c.MemConsolidateEpisodes(proj)
+		if err != nil {
+			return rep, err
+		}
+		fmt.Fprintf(os.Stderr, "[locomo] episodios %s: %d\n", s.SampleID, n)
 	}
 	// Drenar la cola de TEI antes del eval: el ingest deja miles de requests
 	// encolados y los EmbedQuery del eval esperarían minutos (> timeout).

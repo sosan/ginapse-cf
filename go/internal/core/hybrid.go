@@ -37,16 +37,21 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	project := input.Project
 	limit := input.Limit
 
-	// ── Run signals: FTS + semantic + preferences ───────────────────
+	// Los topK por señal escalan con el limit pedido: con limit alto (eval,
+	// k=200) los 20/20/30 fijos topeaban el recall en ~70 candidatos.
+	candLimit := limit
+	if candLimit < 20 {
+		candLimit = 20
+	}
 	ftsResults, err := input.Store.Search(query, SearchOpts{
-		Project: project, Limit: 20, IncludeArchived: false,
+		Project: project, Limit: candLimit, IncludeArchived: false,
 		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	semanticMatches, err := input.Vectors.Query(queryEmbedding, "drawer", 20, 0, false)
+	semanticMatches, err := input.Vectors.Query(queryEmbedding, "drawer", candLimit, 0, false)
 	if err != nil {
 		return nil, err
 	}
@@ -69,7 +74,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		if ok {
 			nearby, err := input.Store.Search("*", SearchOpts{
 				Project: project,
-				Limit:   30,
+				Limit:   max(30, limit/2),
 				Since:   anchor.CreatedAt - 7*86400000,
 				Room:    input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
 			})

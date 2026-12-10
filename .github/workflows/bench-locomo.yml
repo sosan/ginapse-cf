@@ -71,7 +71,7 @@ jobs:
       tei-rerank:
         image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.7.4
         env:
-          MODEL_ID: BAAI/bge-reranker-base
+          MODEL_ID: BAAI/bge-reranker-v2-m3
         ports:
           - 8092:80
         options: >-

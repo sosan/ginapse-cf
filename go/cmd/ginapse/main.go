@@ -98,7 +98,9 @@ func main() {
 		if c.WorkingMemory() != nil {
 			defer c.WorkingMemory().Close() // stop the workingmem sweeper
 		}
-		defer rt.sched.Wait() // drain pending embeds before exit
+		if w, ok := rt.sched.(interface{ Wait() }); ok {
+			defer w.Wait() // drain pending embeds before exit
+		}
 		var cerr error
 		switch cmd {
 		case "search":
@@ -176,8 +178,16 @@ func runFixtureMCP() error {
 type backendRuntime struct {
 	core   *core.GinapseCore
 	sqlite *storepkg.Store
-	sched  *schedpkg.AsyncScheduler
+	sched  core.Scheduler
 	close  func()
+}
+
+// schedWait — drena tareas pendientes si el scheduler soporta Wait
+// (*sched.AsyncScheduler); InlineScheduler no tiene nada pendiente.
+func schedWait(s core.Scheduler) {
+	if w, ok := s.(interface{ Wait() }); ok {
+		w.Wait()
+	}
 }
 
 // backendName — GINAPSE_BACKEND selects the storage backend:
@@ -418,7 +428,9 @@ func runProdMCP() error {
 	if err != nil {
 		return err
 	}
-	defer rt.sched.Wait() // drain pending embeds/consolidations on stdio close
+	if w, ok := rt.sched.(interface{ Wait() }); ok {
+		defer w.Wait() // drain pending embeds/consolidations on stdio close
+	}
 	return srv.Run(context.Background(), mcpserver.StdioTransport())
 }
 
@@ -445,13 +457,17 @@ func runServe() error {
 	if rt.core.WorkingMemory() != nil {
 		defer rt.core.WorkingMemory().Close()
 	}
-	defer rt.sched.Wait()
+	var drain interface{ Wait() }
+	if w, ok := rt.sched.(interface{ Wait() }); ok {
+		drain = w
+		defer w.Wait()
+	}
 	decay, _ := time.ParseDuration(os.Getenv("GINAPSE_DECAY_INTERVAL"))
 	return httpapi.Start(rt.core, httpapi.Config{
 		Port:          port,
 		Token:         os.Getenv("GINAPSE_TOKEN"),
 		DecayInterval: decay,
-	}, rt.sched)
+	}, drain)
 }
 
 func serveOptions(args []string) (backend string, port int, err error) {

@@ -43,12 +43,12 @@ func TestDuckDBRuntimeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		rt.sched.Wait()
+		schedWait(rt.sched)
 		_ = rt.core.Store().Delete(saved.ID, true)
 		_ = rt.core.Vectors().Delete([]string{saved.ID})
 	}()
 
-	rt.sched.Wait() // let the async embedding land before querying
+	schedWait(rt.sched) // let the async embedding land before querying
 	if _, found, err := rt.core.Store().GetByID(saved.ID); err != nil || !found {
 		t.Fatalf("GetByID found=%v, err=%v", found, err)
 	}
@@ -134,12 +134,12 @@ func TestDuckDBTEIRuntimeEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		rt.sched.Wait()
+		schedWait(rt.sched)
 		_ = rt.core.Store().Delete(saved.ID, true)
 		_ = rt.core.Vectors().Delete([]string{saved.ID})
 	}()
 
-	rt.sched.Wait()
+	schedWait(rt.sched)
 	emb, err := rt.core.Embedder().Embed(&core.Observation{ID: saved.ID, Title: "x", Content: "x"})
 	if err != nil {
 		t.Fatal(err)

@@ -85,9 +85,16 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
 - Fixes durante el bench: cliente TEI timeout 30s→120s; términos FTS de CH
   sanitizados (hasToken rompía con puntuación unicode).
 - Resultados: CI (10 muestras, CH+TEI bge-base, N=1982): R@1 24.6%, R@50 64.7%,
-  R@200 65.5%, MRR 0.331, P@50 1.6%. Local 1 muestra con pipeline nativo:
-  R@50 52.9%, MRR 0.111. Gap vs Engram (R@50 93%) viene de no consolidar
-  episodios sobre las conversaciones, no del storage.
+  R@200 65.5%, MRR 0.331, P@50 1.6%.
+- **Caída 64.7%→53% aislada (2026-12-10)**: no era HNSW ni BFloat16 (scan
+  exacto BFloat16 = HNSW BFloat16 = HNSW Float32 ≈ 53%); era el scheduler async:
+  MemSave embedifica vía `scheduler.Schedule`, y bajo carga TEI los embeds
+  fallaban (timeout) sin reintento → solo 109/1451 obs con vector. Fix:
+  `GINAPSE_SCHED=inline` (sched.InlineScheduler) en el bench → embed síncrono,
+  ~99% cobertura. Verificado local: 246/248 vectores con inline vs 109/1451 async.
+- Local 1 muestra con pipeline nativo: R@50 52.9%, MRR 0.111. Gap vs Engram
+  (R@50 93%) viene de no consolidar episodios sobre las conversaciones, no del
+  storage.
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact

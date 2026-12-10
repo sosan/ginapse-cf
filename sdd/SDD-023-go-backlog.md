@@ -92,6 +92,10 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   fallaban (timeout) sin reintento → solo 109/1451 obs con vector. Fix:
   `GINAPSE_SCHED=inline` (sched.InlineScheduler) en el bench → embed síncrono,
   ~99% cobertura. Verificado local: 246/248 vectores con inline vs 109/1451 async.
+- CI con inline (samples=3, k=200, N=494, 1451 turnos, ~24 min): ann=1 (HNSW)
+  R@1 25.9% / R@50 69.0% / MRR 0.340; ann=0 (scan exacto) R@50 68.8% / MRR 0.341
+  → HNSW nativo ≈ scan exacto, queda como default. Supera al base histórico
+  (64.7%/0.331 con ingest directo, N=1982). Límite del job CI: 1h30m → samples=3.
 - Local 1 muestra con pipeline nativo: R@50 52.9%, MRR 0.111. Gap vs Engram
   (R@50 93%) viene de no consolidar episodios sobre las conversaciones, no del
   storage.

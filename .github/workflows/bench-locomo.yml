@@ -131,6 +131,7 @@ jobs:
           CLICKHOUSE_NO_ANN: ${{ inputs.ann == '0' && '1' || '' }}
           TEI_RERANK_URL: http://localhost:8092
           GINAPSE_RERANK: ${{ inputs.rerank }}
+          GINAPSE_RERANK_TOPN: ${{ inputs.k }}
           GINAPSE_SCHED: inline
         run: |
           set -o pipefail

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"os"
 	"regexp"
 	"sort"
 	"strconv"
@@ -383,7 +384,7 @@ func (c *GinapseCore) MemSearchFlat(input MemSearchInput) ([]CompactResult, erro
 		Query: input.Query, QueryEmbedding: queryEmbedding, Project: input.Project,
 		Store: c.store, Vectors: c.vectors, Now: timeNowMs, Limit: int(orDefaultInt64(input.Limit, 10)),
 		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
-		Reranker: c.reranker, RerankTopN: 50,
+		Reranker: c.reranker, RerankTopN: rerankTopNEnv(),
 	})
 	if err != nil {
 		return nil, err
@@ -453,6 +454,20 @@ func orDefaultInt64(v int64, def int64) int64 {
 		return def
 	}
 	return v
+}
+
+// rerankTopNEnv — GINAPSE_RERANK_TOPN (default 50). El bench lo sube a k para
+// que el cross-encoder reordene todos los candidatos, no solo el top-50.
+func rerankTopNEnv() int {
+	v := strings.TrimSpace(os.Getenv("GINAPSE_RERANK_TOPN"))
+	if v == "" {
+		return 50
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n <= 0 {
+		return 50
+	}
+	return n
 }
 
 func hybridResultsToItems(scored []ScoredResult, err error) ([]scoreResultItem, error) {

@@ -1862,45 +1862,6 @@ func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
 		}
 		created++
 	}
-	// Episodio global del proyecto: resume todos los rooms (QA multi-sesión).
-	var all []Observation
-	for i := range obs {
-		if obs[i].Type != ObsEpisode {
-			all = append(all, obs[i])
-		}
-	}
-	if len(all) >= episodeMinObs {
-		sort.SliceStable(all, func(i, j int) bool { return all[i].CreatedAt < all[j].CreatedAt })
-		var b strings.Builder
-		b.WriteString("Episode summary of project " + project + "\n")
-		for i := range all {
-			if b.Len() > episodeMaxChars*2 {
-				break
-			}
-			room := ""
-			if all[i].Room != nil {
-				room = *all[i].Room + ": "
-			}
-			b.WriteString("- " + room + all[i].Title + ": " + BuildExcerpt(all[i].Content, 120) + "\n")
-		}
-		tk := "project/episode"
-		content := b.String()
-		if existing, ok, err := c.store.FindByTopicKey(tk, project, "project"); err == nil || !ok || existing.Content != content {
-			_, err := c.MemSave(MemSaveInput{
-				Title:    "Episode: project " + project,
-				Type:     ObsEpisode,
-				Content:  content,
-				TopicKey: &tk,
-				Scope:    "project",
-				Project:  project,
-				Privacy:  "local",
-			})
-			if err != nil {
-				return created, err
-			}
-			created++
-		}
-	}
 	return created, nil
 }
 

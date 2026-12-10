@@ -96,9 +96,20 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   R@1 25.9% / R@50 69.0% / MRR 0.340; ann=0 (scan exacto) R@50 68.8% / MRR 0.341
   → HNSW nativo ≈ scan exacto, queda como default. Supera al base histórico
   (64.7%/0.331 con ingest directo, N=1982). Límite del job CI: 1h30m → samples=3.
-- Local 1 muestra con pipeline nativo: R@50 52.9%, MRR 0.111. Gap vs Engram
-  (R@50 93%) viene de no consolidar episodios sobre las conversaciones, no del
-  storage.
+- Gap vs Engram (R@50 93%) cerrado en core (commits f9d1b7b, e98e21e): dos causas
+  raíz — HybridV4 topeaba candidatos en 20/20/30 fijos aunque k=200 (ahora escala
+  topK con limit), y no había episodios consolidados por room buscables. Fix:
+  `MemConsolidateEpisodes(project)` crea obs tipo `episode` (topic_key
+  `room/episode`, upsert con skip si content igual) vía MemSave → entran al índice
+  vectorial; `EvaluateRetrieval` expande episodio recuperado con los turnos de su
+  room (hits por ID único). Episodio global por proyecto probado y descartado
+  (baja R@50 en CI 84.2%→79.7%: desplaza turnos del top-50).
+- CI final (samples=3, k=200, rerank=1, ann=0, N=494, 1451 turnos, run 48647288442,
+  ~18 min): **R@1 25.1% / R@50 84.2% / R@200 98.1% / MRR 0.352** vs 69.0%/0.340
+  previo. ann=1 da 74.9–84.2% (varianza HNSW) → ann=0 (scan exacto) recomendado
+  para el bench. Local (N=301, datos parciales): R@50 85.8% / R@200 99.8%.
+  Queda ~9 puntos vs Engram 93%; el límite ya no es recall (R@200 98%) sino ranking
+  top-50 tras rerank.
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact

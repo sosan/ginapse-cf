@@ -18,11 +18,21 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
 
 ## ClickHouse
 
-- **25.8 (el que corre CI)**: sin BM25 ni sparse nativo. Nuestro FTS es score binario
+- **25.8 (el que corre CI)**: sin índice invertido nativo. Nuestro FTS es score binario
   (match → peso fijo), no BM25 con gradación TF-IDF.
 - **25.9 → 25.12 → 26.2 (mar 2026)**: índice invertido columnar — experimental 25.9,
-  beta 25.12, **producción en 26.2** con función `token_bm25`. Upgrade de versión del
-  contenedor daría BM25 real sin cambiar código de store salvo la query FTS.
+  beta 25.12, **GA en 26.2**. PERO: solo **filtra**, no puntúa. `hasToken`/`hasAnyTokens`/
+  `hasAllTokens`/`hasPhrase` devuelven `UInt8` 0/1; el post GA dice textualmente que el
+  text index "is not a relevance engine". **No hay `token_bm25` en 26.2.**
+- **BM25 scoring llega después**: PR #117519 añade función `bm25([k1, b])` detrás de
+  `allow_experimental_text_index_scoring` (draft #125775 guarda estadísticas por parte:
+  nº docs, longitud media, document frequency), apuntando a ~26.11. Hasta entonces,
+  BM25 se calcula en SQL manual sobre los candidatos que filtra el índice:
+  `hasAnyTokens(col, tokens)` en el WHERE + `sum(...)` con la fórmula Okapi BM25
+  (k1=1.2, b=0.75) en el SELECT/ORDER BY, con `avgdl` en tabla auxiliar.
+- Upgrade a 26.2 sigue valiendo (filtrado rápido con índice), pero el salto BM25 real
+  exige o bien esperar a 26.11+ con la flag experimental, o bien calcular BM25 en Go
+  sobre los candidatos del índice (más control, sin depender de versión).
 - ANN vectorial: índice vector similarity experimental (HNSW-like); en el bench usamos
   scan exacto (`ann=0`, determinista).
 - Sin ColBERT/MaxSim nativo; sin BFS nativo (el grafo vive en Go, `graph.go`).
@@ -69,9 +79,10 @@ empeora (83.0%).
 
 ## Recomendación (orden de palancas)
 
-1. **Upgrade ClickHouse 25.8 → 26.2** en CI y usar `token_bm25` en la señal FTS
-   (de binaria a BM25 continuo, peso 0.30 en HybridV4). Coste: cambiar tag del contenedor
-   + query FTS. Es la palanca más barata con potencial real.
+1. **Upgrade ClickHouse 25.8 → 26.2** en CI (índice invertido acelera el filtrado FTS)
+   + **calcular BM25 en Go** sobre los candidatos que devuelve el índice (k1=1.2, b=0.75,
+   avgdl en tabla auxiliar). O esperar a 26.11+ con `allow_experimental_text_index_scoring`.
+   De binario a BM25 continuo en la señal FTS (peso 0.30 en HybridV4).
 2. Si eso no basta: **Qdrant sparse (BM25) + dense hybrid** en entrypoint self-hosted,
    comparar contra CH 26.2.
 3. DuckDB solo si se implementa `match_bm25` vía ext fts **y** se cierra primero la brecha
@@ -84,6 +95,9 @@ empeora (83.0%).
 - DuckDB vss ext: https://duckdb.org/docs/extensions/vss
 - DuckDB list functions (`list_cosine_similarity`): https://duckdb.org/docs/stable/sql/functions/list
 - DuckDB recursive CTE BFS benchmark: https://github.com/duckdb/duckdb/blob/main/benchmark/recursive_cte/queries/performance/bfs.sql
+- Verificación dic 2026: CH 26.2 text index GA es solo filtrado (no relevancia);
+  BM25 scoring en PR #117519 (flag experimental, ~26.11): https://quanglee.dev/blog/clickhouse-vector-search
+  , https://github.com/ClickHouse/ClickHouse/pull/117519 , issue #92097
 - ClickHouse FTS índice invertido (prod en 26.2): https://clickhouse.com/blog/clickhouse-full-text-search , changelog 26.2
 - Qdrant sparse/hybrid: https://qdrant.tech/documentation/search/text-search/sparse-vector-search/
 - LanceDB search: https://docs.lancedb.com/search

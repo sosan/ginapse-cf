@@ -116,6 +116,12 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   MRR 0.332**. k=300 baja a 84.5% → k=200 es el sweet spot. Local multi-nivel
   (N=301): R@50 95.9%. Queda ~5.6 puntos vs Engram 93%; el límite es ranking
   top-50 tras rerank, no recall (R@200 98%).
+- **Negativos probados en CI (k=200, rerank=1, ann=0, N=494)**: rerank top-40
+  → R@50 83.0% (48684580481); nivel wing → 79.0% (48688778956); centralityBoost
+  activo → 85.2% (48692353083); bge-large-en-v1.5 1024d → 80.6% MRR 0.380
+  (48696934690); bge-m3 no arranca en TEI cpu-1.7.4 (sin model.onnx); k=300 →
+  84.5% (48677325569). Ganadora: multi-nivel drawer+room+root + rerank top-k +
+  bge-base 768d = 87.4%.
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact

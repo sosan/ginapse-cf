@@ -15,6 +15,10 @@ on:
         description: 'Nº de muestras LoCoMo (1-10; 10 = dataset completo)'
         required: false
         default: '10'
+      backend:
+        description: 'Backend de storage: clickhouse-tei (default) o duckdb-tei (embebido, -tags duckdb)'
+        required: false
+        default: 'clickhouse-tei'
       k:
         description: 'Límite de recuperación (k)'
         required: false
@@ -110,8 +114,14 @@ jobs:
           key: tei-bge-base-${{ github.run_id }}
 
       - name: Build ginapse (slim, ClickHouse vía HTTP)
+        if: inputs.backend != 'duckdb-tei'
         working-directory: go
         run: go build -o /home/runner/ginapse ./cmd/ginapse
+
+      - name: Build ginapse (duckdb embebido)
+        if: inputs.backend == 'duckdb-tei'
+        working-directory: go
+        run: go build -tags duckdb -o /home/runner/ginapse ./cmd/ginapse
 
       - name: Download LoCoMo dataset
         run: |
@@ -131,11 +141,12 @@ jobs:
 
       - name: Run LoCoMo benchmark
         env:
-          GINAPSE_BACKEND: clickhouse-tei
+          GINAPSE_BACKEND: ${{ inputs.backend }}
           CLICKHOUSE_URL: http://localhost:8123
           CLICKHOUSE_DB: ginapse
           CLICKHOUSE_USER: ginapse
           CLICKHOUSE_PASSWORD: changeme
+          DUCKDB_PATH: /home/runner/locomo.duckdb
           TEI_URL: http://localhost:8091
           TEI_MODEL: ${{ inputs.embed_model }}
           TEI_DIMS: ${{ inputs.embed_dims }}

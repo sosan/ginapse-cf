@@ -122,6 +122,17 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   (48696934690); bge-m3 no arranca en TEI cpu-1.7.4 (sin model.onnx); k=300 →
   84.5% (48677325569). Ganadora: multi-nivel drawer+room+root + rerank top-k +
   bge-base 768d = 87.4%.
+- **Señal de grafo BFS (depth 2 desde top-3 anchors, peso 0.10)**: probada y
+  revertida — R@50 87.4%→77.5% (run 48738417861); las relations del bench son
+  ruido para LoCoMo.
+- **Backend DuckDB comparado en CI** (`backend=duckdb-tei`, mismo core):
+  45.7% → 75.8% → 75.6% R@50 (runs 48747400947, 48752152170, 48758837379).
+  Tres bugs reales del backend duckdb corregidos en el proceso: ignoraba
+  `GINAPSE_SCHED=inline` (eval corría sin vectores), chk_type sin 'episode',
+  y `GetAll(limit=0)` devolvía 0 filas (LIMIT 0). Con todo corregido DuckDB
+  queda 12 puntos por debajo de ClickHouse (75.6% vs 87.4%, R@200 90.2% vs
+  98.3%). Conclusión: quedarse en ClickHouse; BM25 real vía ext fts de DuckDB
+  sería la palanca si se insiste en DuckDB.
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact

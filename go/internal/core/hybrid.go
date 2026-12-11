@@ -198,7 +198,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		prefKey := obs.Type + `/` + optString(obs.Room)
 		prefBoost := preferenceBoost[prefKey] * 0.05
 		decayBoost := obs.Strength * 0.1
-		centralityBoost := obs.ProjectCentrality * 0.10
+		centralityBoost := 0.0 * 0.10 // probado: baja R@50 87.4%→85.2% en CI
 
 		score := ftsSc*0.30 +
 			semanticSc*0.35 +

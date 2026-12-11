@@ -27,7 +27,18 @@ on:
         description: 'Top-N que reordena el cross-encoder (vacío = k)'
         required: false
         default: ''
+      embed_model:
+        description: 'Modelo TEI de embeddings'
+        required: false
+        default: 'BAAI/bge-base-en-v1.5'
+      embed_dims:
+        description: 'Dims del modelo de embeddings'
+        required: false
+        default: '768'
       ann:
+        description: 'Índice HNSW nativo de CH (0 = scan exacto)'
+        required: false
+        default: '1'
 
 permissions:
   contents: read
@@ -61,7 +72,7 @@ jobs:
       tei:
         image: ghcr.io/huggingface/text-embeddings-inference:cpu-1.7.4
         env:
-          MODEL_ID: BAAI/bge-base-en-v1.5
+          MODEL_ID: ${{ inputs.embed_model }}
         ports:
           - 8091:80
         options: >-
@@ -126,9 +137,9 @@ jobs:
           CLICKHOUSE_USER: ginapse
           CLICKHOUSE_PASSWORD: changeme
           TEI_URL: http://localhost:8091
-          TEI_MODEL: BAAI/bge-base-en-v1.5
-          TEI_DIMS: '768'
-          CLICKHOUSE_VECTOR_DIMS: '768'
+          TEI_MODEL: ${{ inputs.embed_model }}
+          TEI_DIMS: ${{ inputs.embed_dims }}
+          CLICKHOUSE_VECTOR_DIMS: ${{ inputs.embed_dims }}
           CLICKHOUSE_NO_ANN: ${{ inputs.ann == '0' && '1' || '' }}
           TEI_RERANK_URL: http://localhost:8092
           GINAPSE_RERANK: ${{ inputs.rerank }}

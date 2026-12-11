@@ -52,10 +52,10 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	}
 
 	semanticMatches := []VectorMatch{}
-	// Semántica multi-nivel: drawer (contenido) + room (topic/título) + root
-	// (todo). Los 3 índices ya existen por obs; antes solo se usaba drawer.
+	// Semántica multi-nivel: los 4 índices del palacio ya existen por obs;
+	// antes solo se usaba drawer.
 	levelScores := map[string]float64{}
-	for _, level := range []string{"drawer", "room", "root"} {
+	for _, level := range []string{"drawer", "room", "root", "wing"} {
 		matches, err := input.Vectors.Query(queryEmbedding, level, candLimit, 0, false)
 		if err != nil {
 			return nil, err
@@ -198,7 +198,7 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		prefKey := obs.Type + `/` + optString(obs.Room)
 		prefBoost := preferenceBoost[prefKey] * 0.05
 		decayBoost := obs.Strength * 0.1
-		centralityBoost := 0.0 * 0.10 // project_centrality — absent locally
+		centralityBoost := obs.ProjectCentrality * 0.10
 
 		score := ftsSc*0.30 +
 			semanticSc*0.35 +

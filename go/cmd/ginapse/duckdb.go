@@ -45,7 +45,12 @@ func buildDuckDBRuntime(forceTEI bool) (*backendRuntime, error) {
 		return nil, err
 	}
 
-	asched := sched.NewAsync()
+	var asched core.Scheduler = sched.NewAsync()
+	// GINAPSE_SCHED=inline: embeds síncronos (bench eval-locomo: sin cola de
+	// TEI pendiente, 100% de observaciones con vector antes del eval).
+	if os.Getenv("GINAPSE_SCHED") == "inline" {
+		asched = sched.InlineScheduler{}
+	}
 	wm := workingmem.New()
 	c := core.NewGinapseCore(backend, backend.Vectors(), embedder, asched, wm)
 	c.SetDecisionEngine(buildDecisionEngine(embedder))

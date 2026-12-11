@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS observations (
   title           TEXT NOT NULL,
   type            TEXT NOT NULL CHECK(type IN (
                     'bugfix','architecture','decision','pattern',
-                    'config','discovery','learning','rationale'
+                    'config','discovery','learning','rationale','episode'
                   )),
   content         TEXT NOT NULL,
   verbatim        TEXT,

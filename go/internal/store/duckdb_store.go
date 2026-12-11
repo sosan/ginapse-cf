@@ -168,6 +168,9 @@ func (s *DuckDBStore) GetByID(id string) (core.Observation, bool, error) {
 }
 
 func (s *DuckDBStore) GetAll(project string, limit int64) ([]core.Observation, error) {
+	if limit <= 0 {
+		limit = 1000 // paridad con ClickHouse: 0 = default, no LIMIT 0
+	}
 	if project != "" {
 		rows, err := s.db.Query("SELECT * FROM observations WHERE project = ? AND deleted_at IS NULL LIMIT ?", project, limit)
 		if err != nil {

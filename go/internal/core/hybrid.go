@@ -159,37 +159,6 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		}
 	}
 
-	// 6ª señal: BFS desde los anchors semánticos (top 3) sobre relations.
-	graphRank := map[string]int{}
-	if len(lvlPairs) > 0 {
-		anchorK := 3
-		if len(lvlPairs) < anchorK {
-			anchorK = len(lvlPairs)
-		}
-		anchors := make([]Observation, 0, anchorK)
-		for i := 0; i < anchorK; i++ {
-			if obs, ok := obsMap[lvlPairs[i].id]; ok {
-				anchors = append(anchors, obs)
-			}
-		}
-		gr := GraphRetriever{Store: input.Store}
-		expanded, err := gr.expand(anchors, 2, 0.2, expandFilterOpts{})
-		if err != nil {
-			return nil, err
-		}
-		for i, c := range expanded {
-			if _, ok := graphRank[c.id]; !ok {
-				graphRank[c.id] = i + 1
-				addID(c.id)
-				if obs, ok, err := input.Store.GetByID(c.id); err != nil {
-					return nil, err
-				} else if ok && obs.DeletedAt == nil && obs.ArchivedAt == nil {
-					obsMap[c.id] = obs
-				}
-			}
-		}
-	}
-
 	// ── Build rank maps (1-indexed) ────────────────────────────────────
 	ftsRank := map[string]int{}
 	for i, r := range ftsResults {
@@ -225,10 +194,6 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		if rank, ok := temporalRank[id]; ok {
 			temporalSc = 1 / (rrfK + float64(rank))
 		}
-		graphSc := 0.0
-		if rank, ok := graphRank[id]; ok {
-			graphSc = 1 / (rrfK + float64(rank))
-		}
 
 		prefKey := obs.Type + `/` + optString(obs.Room)
 		prefBoost := preferenceBoost[prefKey] * 0.05
@@ -238,7 +203,6 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		score := ftsSc*0.30 +
 			semanticSc*0.35 +
 			temporalSc*0.20 +
-			graphSc*0.10 +
 			prefBoost +
 			decayBoost +
 			centralityBoost
@@ -258,9 +222,6 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		}
 		if centralityBoost > 0 {
 			sources = append(sources, "centrality")
-		}
-		if graphSc > 0 {
-			sources = append(sources, "graph")
 		}
 
 		scored = append(scored, ScoredResult{Obs: obs, Score: score, Sources: sources})

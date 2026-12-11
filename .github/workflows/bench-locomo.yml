@@ -23,10 +23,11 @@ on:
         description: 'Reranker cross-encoder (bge-reranker-base; lento en CPU)'
         required: false
         default: '0'
-      ann:
-        description: 'Índice HNSW nativo de CH (0 = scan exacto)'
+      rerank_topn:
+        description: 'Top-N que reordena el cross-encoder (vacío = k)'
         required: false
-        default: '1'
+        default: ''
+      ann:
 
 permissions:
   contents: read
@@ -131,7 +132,7 @@ jobs:
           CLICKHOUSE_NO_ANN: ${{ inputs.ann == '0' && '1' || '' }}
           TEI_RERANK_URL: http://localhost:8092
           GINAPSE_RERANK: ${{ inputs.rerank }}
-          GINAPSE_RERANK_TOPN: ${{ inputs.k }}
+          GINAPSE_RERANK_TOPN: ${{ inputs.rerank_topn || inputs.k }}
           GINAPSE_SCHED: inline
         run: |
           set -o pipefail

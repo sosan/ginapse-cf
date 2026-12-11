@@ -108,8 +108,14 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   ~18 min): **R@1 25.1% / R@50 84.2% / R@200 98.1% / MRR 0.352** vs 69.0%/0.340
   previo. ann=1 da 74.9–84.2% (varianza HNSW) → ann=0 (scan exacto) recomendado
   para el bench. Local (N=301, datos parciales): R@50 85.8% / R@200 99.8%.
-  Queda ~9 puntos vs Engram 93%; el límite ya no es recall (R@200 98%) sino ranking
-  top-50 tras rerank.
+- **Semántica multi-nivel (commit 2c23f22, 00ba599)**: HybridV4 antes solo
+  consultaba el índice `drawer`; los niveles `room` y `root` ya se indexaban por
+  obs pero no se usaban. Ahora se consultan drawer+room+root (RRF interno) y el
+  rerank reordena top-k completo vía `GINAPSE_RERANK_TOPN` (default 50). CI
+  (k=200, rerank=1, ann=0, run 48674883814): **R@50 87.4% / R@200 98.3% /
+  MRR 0.332**. k=300 baja a 84.5% → k=200 es el sweet spot. Local multi-nivel
+  (N=301): R@50 95.9%. Queda ~5.6 puntos vs Engram 93%; el límite es ranking
+  top-50 tras rerank, no recall (R@200 98%).
 - CI: `.github/workflows/bench-locomo.yml` (workflow_dispatch) — levanta
   ClickHouse 25.8 + TEI (bge-base-en-v1.5) como services, descarga
   `locomo10.json`, corre el benchmark y sube el JSON como artifact

@@ -52,10 +52,10 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	}
 
 	semanticMatches := []VectorMatch{}
-	// Semántica multi-nivel: los 4 índices del palacio ya existen por obs;
-	// antes solo se usaba drawer.
+	// Semántica multi-nivel: drawer+room+root (wing = project+type+scope,
+	// sin señal para queries; probado y empeora R@50 87.4%→79.0%).
 	levelScores := map[string]float64{}
-	for _, level := range []string{"drawer", "room", "root", "wing"} {
+	for _, level := range []string{"drawer", "room", "root"} {
 		matches, err := input.Vectors.Query(queryEmbedding, level, candLimit, 0, false)
 		if err != nil {
 			return nil, err

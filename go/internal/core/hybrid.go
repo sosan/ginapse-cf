@@ -2,7 +2,9 @@
 package core
 
 import (
+	"os"
 	"sort"
+	"strconv"
 )
 
 const rrfK = 60.0
@@ -200,7 +202,13 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		decayBoost := obs.Strength * 0.1
 		centralityBoost := 0.0 * 0.10 // probado: baja R@50 87.4%→85.2% en CI
 
-		score := ftsSc*0.30 +
+		ftsW := 0.30 // GINAPSE_W_FTS: ablation (0 = sin señal léxica)
+		if v := os.Getenv("GINAPSE_W_FTS"); v != "" {
+			if f, err := strconv.ParseFloat(v, 64); err == nil {
+				ftsW = f
+			}
+		}
+		score := ftsSc*ftsW +
 			semanticSc*0.35 +
 			temporalSc*0.20 +
 			prefBoost +

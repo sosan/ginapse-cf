@@ -27,6 +27,11 @@ on:
         description: 'Reranker cross-encoder (bge-reranker-base; lento en CPU)'
         required: false
         default: '0'
+      w_fts:
+        description: "FTS weight override (empty = default 0.30; 0 = disable FTS signal for ablation)"
+        required: false
+        default: ""
+        type: string
       rerank_topn:
         description: 'Top-N que reordena el cross-encoder (vacío = k)'
         required: false
@@ -155,6 +160,8 @@ jobs:
           TEI_RERANK_URL: http://localhost:8092
           GINAPSE_RERANK: ${{ inputs.rerank }}
           GINAPSE_RERANK_TOPN: ${{ inputs.rerank_topn || inputs.k }}
+          GINAPSE_W_FTS: ${{ inputs.w_fts }}
+
           GINAPSE_SCHED: inline
         run: |
           set -o pipefail

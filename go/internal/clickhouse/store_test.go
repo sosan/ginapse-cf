@@ -15,11 +15,12 @@ import (
 // chFake — minimal ClickHouse HTTP emulator. It answers a handful of queries
 // used by the adapter and records inserts so tests can assert on them.
 type chFake struct {
-	rows       map[string][]map[string]any // query substring -> rows
-	inserts    []chInsert
-	statements []string
-	lastSQL    string
-	lastBody   string
+	rows        map[string][]map[string]any // query substring -> rows
+	inserts     []chInsert
+	statements  []string
+	lastSQL     string
+	lastBody    string
+	bodyByTable map[string]string
 }
 
 type chInsert struct {
@@ -84,6 +85,10 @@ func (f *chFake) recordInsert(query, body string) {
 		}
 	}
 	f.inserts = append(f.inserts, insert)
+	if f.bodyByTable == nil {
+		f.bodyByTable = map[string]string{}
+	}
+	f.bodyByTable[table] = body
 }
 
 func (f *chFake) answerSelect(query string, w http.ResponseWriter) {
@@ -105,6 +110,23 @@ func (f *chFake) lastInsert(t *testing.T) chInsert {
 		t.Fatal("no insert recorded")
 	}
 	return f.inserts[len(f.inserts)-1]
+}
+
+func (f *chFake) insertFor(t *testing.T, table string) chInsert {
+	t.Helper()
+	for i := len(f.inserts) - 1; i >= 0; i-- {
+		if f.inserts[i].table == table {
+			return f.inserts[i]
+		}
+	}
+	t.Fatalf("no insert recorded for table %q (got %v)", table, func() []string {
+		tables := make([]string, 0, len(f.inserts))
+		for _, ins := range f.inserts {
+			tables = append(tables, ins.table)
+		}
+		return tables
+	}())
+	return chInsert{}
 }
 
 func newStore(t *testing.T, fake *chFake) *Store {
@@ -141,7 +163,7 @@ func TestSaveEmitsOrderedColumns(t *testing.T) {
 	if _, err := s.Save(obs); err != nil {
 		t.Fatal(err)
 	}
-	insert := fake.lastInsert(t)
+	insert := fake.insertFor(t, "observations")
 	if insert.table != "observations" {
 		t.Fatalf("table = %s", insert.table)
 	}
@@ -159,7 +181,7 @@ func TestSaveEmitsOrderedColumns(t *testing.T) {
 		t.Fatalf("pinned = %#v", row["pinned"])
 	}
 	// Body key order must match the column clause (positional-safe insert).
-	firstKey := strings.SplitN(strings.TrimPrefix(fake.lastBody, "{"), ":", 2)[0]
+	firstKey := strings.SplitN(strings.TrimPrefix(fake.bodyByTable["observations"], "{"), ":", 2)[0]
 	if strings.Trim(firstKey, `"`) != insert.columns[0] {
 		t.Fatalf("body starts with %q, column clause %q", firstKey, insert.columns[0])
 	}
@@ -184,7 +206,7 @@ func TestUpdateMergesAndReinserts(t *testing.T) {
 	if err := s.Update("obs-1", map[string]any{"title": "New", "strength": 0.7}); err != nil {
 		t.Fatal(err)
 	}
-	row := fake.lastInsert(t).rows[0]
+	row := fake.insertFor(t, "observations").rows[0]
 	if row["title"] != "New" || row["strength"] != 0.7 {
 		t.Fatalf("patch not applied: %#v", row)
 	}
@@ -218,7 +240,7 @@ func TestUpdateDecayPreservesVersion(t *testing.T) {
 	if err := s.UpdateDecay("obs-1", 0.5, 3, 99); err != nil {
 		t.Fatal(err)
 	}
-	row := fake.lastInsert(t).rows[0]
+	row := fake.insertFor(t, "observations").rows[0]
 	if row["access_count"] != float64(3) || row["last_accessed"] != float64(99) || row["strength"] != 0.5 {
 		t.Fatalf("decay fields not applied: %#v", row)
 	}
@@ -228,7 +250,7 @@ func TestUpdateDecayPreservesVersion(t *testing.T) {
 	if err := s.Archive("obs-1"); err != nil {
 		t.Fatal(err)
 	}
-	if row := fake.lastInsert(t).rows[0]; row["updated_at"] != float64(11) {
+	if row := fake.insertFor(t, "observations").rows[0]; row["updated_at"] != float64(11) {
 		t.Fatalf("Archive must keep the read updated_at (11), got %#v", row["updated_at"])
 	}
 }
@@ -363,7 +385,7 @@ func TestUpdateBeliefSerializesArrays(t *testing.T) {
 	if err := s.UpdateBelief("b1", map[string]any{"evidence_ids": []string{"o1"}}); err != nil {
 		t.Fatal(err)
 	}
-	row := fake.lastInsert(t).rows[0]
+	row := fake.insertFor(t, "beliefs").rows[0]
 	if row["evidence_ids"] != `["o1"]` {
 		t.Fatalf("evidence_ids = %#v", row["evidence_ids"])
 	}

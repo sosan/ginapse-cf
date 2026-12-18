@@ -45,12 +45,41 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	if candLimit < 20 {
 		candLimit = 20
 	}
-	ftsResults, err := input.Store.Search(query, SearchOpts{
-		Project: project, Limit: candLimit, IncludeArchived: false,
-		Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
-	})
-	if err != nil {
-		return nil, err
+	var err error
+	// Lexical signal: prefer real BM25 when the store implements LexicalRanker.
+	// BM25 scores are max-normalized to (0,1] and scaled to one RRF slot so the
+	// ftsW weight stays on the same scale as the rank-based fallback.
+	bm25Active := false
+	bm25Scores := map[string]float64{}
+	var bm25Results []SearchResult
+	if lr, ok := input.Store.(LexicalRanker); ok && project != nil {
+		res, err := lr.RankBM25(*project, query, candLimit)
+		if err != nil {
+			return nil, err // no silent fallback to FTS on BM25 errors
+		}
+		maxSc := 0.0
+		for _, r := range res {
+			if r.Score > maxSc {
+				maxSc = r.Score
+			}
+		}
+		if maxSc > 0 {
+			for _, r := range res {
+				bm25Scores[r.Obs.ID] = r.Score / maxSc
+			}
+		}
+		bm25Active = true
+		bm25Results = res
+	}
+	var ftsResults []SearchResult
+	if !bm25Active {
+		ftsResults, err = input.Store.Search(query, SearchOpts{
+			Project: project, Limit: candLimit, IncludeArchived: false,
+			Room: input.Room, Agent: input.Agent, TopicKey: input.TopicKey,
+		})
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	semanticMatches := []VectorMatch{}
@@ -133,6 +162,9 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	for _, r := range ftsResults {
 		addID(r.Obs.ID)
 	}
+	for _, r := range bm25Results {
+		addID(r.Obs.ID)
+	}
 	for _, m := range semanticMatches {
 		addID(m.ID)
 	}
@@ -163,8 +195,10 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 
 	// ── Build rank maps (1-indexed) ────────────────────────────────────
 	ftsRank := map[string]int{}
-	for i, r := range ftsResults {
-		ftsRank[r.Obs.ID] = i + 1
+	if !bm25Active {
+		for i, r := range ftsResults {
+			ftsRank[r.Obs.ID] = i + 1
+		}
 	}
 	// semanticRank ya construido arriba (fusión multi-nivel drawer+room+root)
 	// temporal: sort by score desc (TS [...map.entries()].sort — stable,
@@ -177,6 +211,13 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 	}
 
 	// ── RRF fusion with decay weight ──────────────────────────────────
+	// GINAPSE_W_FTS overrides the lexical weight in both paths (BM25 and FTS).
+	ftsW := 0.30
+	if v := os.Getenv("GINAPSE_W_FTS"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			ftsW = f
+		}
+	}
 	scored := []ScoredResult{}
 	for _, id := range allIDs {
 		obs, ok := obsMap[id]
@@ -185,8 +226,12 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		}
 
 		ftsSc := 0.0
-		if rank, ok := ftsRank[id]; ok {
-			ftsSc = 1 / (rrfK + float64(rank))
+		if bm25Active {
+			// BM25 max-normalized to (0,1]; scale to the same RRF range a
+			// rank-1 FTS hit would get, so w_fts keeps one meaning.
+			ftsSc = bm25Scores[id] / (rrfK + 1)
+		} else if rank, ok := ftsRank[id]; ok {
+			ftsSc = 1.0 / (rrfK + float64(rank))
 		}
 		semanticSc := 0.0
 		if rank, ok := semanticRank[id]; ok {
@@ -202,12 +247,6 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 		decayBoost := obs.Strength * 0.1
 		centralityBoost := 0.0 * 0.10 // probado: baja R@50 87.4%→85.2% en CI
 
-		ftsW := 0.30 // GINAPSE_W_FTS: ablation (0 = sin señal léxica)
-		if v := os.Getenv("GINAPSE_W_FTS"); v != "" {
-			if f, err := strconv.ParseFloat(v, 64); err == nil {
-				ftsW = f
-			}
-		}
 		score := ftsSc*ftsW +
 			semanticSc*0.35 +
 			temporalSc*0.20 +

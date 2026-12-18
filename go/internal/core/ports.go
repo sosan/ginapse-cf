@@ -1,6 +1,13 @@
 // Package core — interface ports (src/core/interfaces.ts).
 package core
 
+// LexicalRanker is an optional port for backends that can score a query against
+// an inverted index with BM25 (ClickHouse implementation lives in adapters).
+// Returns results sorted descending by BM25 score.
+type LexicalRanker interface {
+	RankBM25(project, query string, limit int) ([]SearchResult, error)
+}
+
 // Store — IStore (relational + FTS). Mirrors the TS adapter surface.
 type Store interface {
 	Save(obs Observation) (SaveResult, error)

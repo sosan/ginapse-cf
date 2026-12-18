@@ -123,6 +123,9 @@ func (s *Store) Save(o core.Observation) (core.SaveResult, error) {
 	if err := s.insertRows("observations", obsColumns, []map[string]any{obsToMap(o)}); err != nil {
 		return core.SaveResult{}, err
 	}
+	if err := s.upsertFTSDocument(o.Project, o.ID, o.Title, o.Content); err != nil {
+		return core.SaveResult{}, fmt.Errorf("save %s: update FTS stats: %w", o.ID, err)
+	}
 	return core.SaveResult{ID: o.ID, Status: "saved"}, nil
 }
 
@@ -176,7 +179,16 @@ func (s *Store) update(id string, patch map[string]any, bumpVersion bool) error 
 	if bumpVersion {
 		row["updated_at"] = nowMs()
 	}
-	return s.insertRows("observations", obsColumns, []map[string]any{row})
+	if err := s.insertRows("observations", obsColumns, []map[string]any{row}); err != nil {
+		return err
+	}
+	// Rebuild FTS stats only when title/content changed.
+	_, hasTitle := patch["title"]
+	_, hasContent := patch["content"]
+	if !hasTitle && !hasContent {
+		return nil
+	}
+	return s.upsertFTSDocument(toString(row["project"]), id, toString(row["title"]), toString(row["content"]))
 }
 
 func applyPatch(row map[string]any, patch map[string]any) {
@@ -208,10 +220,34 @@ func applyPatch(row map[string]any, patch map[string]any) {
 }
 
 func (s *Store) Delete(id string, hard bool) error {
-	if hard {
-		return s.exec("DELETE FROM observations WHERE id = {id:String}", map[string]string{"id": id})
+	project, err := s.ftsProjectForID(id)
+	if err != nil {
+		return err
 	}
-	return s.Update(id, map[string]any{"deleted_at": nowMs()})
+	if hard {
+		if err := s.exec("DELETE FROM observations WHERE id = {id:String}", map[string]string{"id": id}); err != nil {
+			return err
+		}
+	} else if err := s.Update(id, map[string]any{"deleted_at": nowMs()}); err != nil {
+		return err
+	}
+	if project == "" {
+		return nil
+	}
+	return s.deleteFTSDocument(project, id)
+}
+
+// ftsProjectForID returns the project of the observation, or "" if it does not exist.
+func (s *Store) ftsProjectForID(id string) (string, error) {
+	rows, err := s.selectMaps("SELECT project FROM observations FINAL WHERE id = {id:String} LIMIT 1",
+		map[string]string{"id": id})
+	if err != nil {
+		return "", err
+	}
+	if len(rows) == 0 {
+		return "", nil
+	}
+	return toString(rows[0]["project"]), nil
 }
 
 func (s *Store) GetAll(project string, limit int64) ([]core.Observation, error) {

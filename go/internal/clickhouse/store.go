@@ -321,6 +321,21 @@ func (s *Store) EnsureSchema() error {
 		)
 		ENGINE = MergeTree()
 		ORDER BY (project, session_id, flushed_at)`,
+		`CREATE TABLE IF NOT EXISTS fts_docs (
+			project LowCardinality(String),
+			doc_id String,
+			doc_len UInt32
+		)
+		ENGINE = ReplacingMergeTree
+		ORDER BY (project, doc_id)`,
+		`CREATE TABLE IF NOT EXISTS fts_postings (
+			project LowCardinality(String),
+			term String,
+			doc_id String,
+			tf UInt32
+		)
+		ENGINE = ReplacingMergeTree
+		ORDER BY (project, term, doc_id)`,
 	)
 	for _, statement := range statements {
 		if err := s.exec(statement, nil); err != nil {
@@ -338,6 +353,48 @@ func (s *Store) EnsureSchema() error {
 	}
 	if err := s.ensureANNIndexes(); err != nil {
 		s.ann = false
+	}
+	if err := s.backfillFTSStats(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// backfillFTSStats populates fts_docs/fts_postings for observations that were
+// saved before the FTS stats hooks existed. Idempotent and cheap: it groups
+// observations by project and skips a project when its stats tables already
+// cover it.
+func (s *Store) backfillFTSStats() error {
+	rows, err := s.selectMaps("SELECT project, count() AS n FROM observations FINAL WHERE deleted_at = 0 GROUP BY project", nil)
+	if err != nil {
+		return fmt.Errorf("clickhouse schema: fts backfill scan: %w", err)
+	}
+	for _, row := range rows {
+		project := toString(row["project"])
+		n := toInt64(row["n"])
+		if project == "" || n == 0 {
+			continue
+		}
+		statRows, err := s.selectMaps(
+			"SELECT count() AS n FROM (SELECT doc_id FROM fts_docs FINAL WHERE project = {project:String} GROUP BY doc_id)",
+			map[string]string{"project": project})
+		if err != nil {
+			return fmt.Errorf("clickhouse schema: fts backfill check %s: %w", project, err)
+		}
+		if len(statRows) > 0 && toInt64(statRows[0]["n"]) >= n {
+			continue
+		}
+		obs, err := s.selectMaps(
+			"SELECT id, title, content FROM observations FINAL WHERE project = {project:String} AND deleted_at = 0",
+			map[string]string{"project": project})
+		if err != nil {
+			return fmt.Errorf("clickhouse schema: fts backfill scan %s: %w", project, err)
+		}
+		for _, o := range obs {
+			if err := s.upsertFTSDocument(project, toString(o["id"]), toString(o["title"]), toString(o["content"])); err != nil {
+				return fmt.Errorf("clickhouse schema: fts backfill %s: %w", project, err)
+			}
+		}
 	}
 	return nil
 }

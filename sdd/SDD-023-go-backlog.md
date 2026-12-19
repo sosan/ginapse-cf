@@ -215,10 +215,14 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   Divergencia vs `rank_bm25` stock documentada: stock usa IDF crudo y cuenta términos
   duplicados → overlap@1=1.0, @5=0.946, @10=0.922, @20=0.915, Spearman 0.851.
   Validación local sobre corpus LoCoMo reducido (818 obs, 303/1986 queries rankeables).
-- Bench LoCoMo completo (samples=3, k=200, rerank=1, ann=0) lanzado contra commit
-  2b45952: runs 50356371764 (w_fts=0.30) y 50356380268 (w_fts=0.45). Resultados
-  pendientes de reportar; comparar vs baselines (w_fts=0.30 → R@50 86.2 / R@200 98.1 /
-  MRR 0.342; w_fts=0 → R@50 74.8 / R@200 90.8 / MRR 0.194).
+- Bench LoCoMo completo (samples=3, k=200, rerank=1, ann=0, n=494), commit 2b45952 —
+  runs CI 50356371764 / 50356380268 (2026-12-19):
+  - w_fts=0.30 → R@1 31.6 / R@50 82.3 / R@200 95.6 / MRR 0.435
+  - w_fts=0.45 → R@1 35.6 / R@50 86.0 / R@200 96.7 / MRR 0.472
+  - Baselines pre-BM25 (FTS binario RRF): w_fts=0.30 → R@50 86.2 / R@200 98.1 / MRR 0.342;
+    w_fts=0 → R@50 74.8 / R@200 90.8 / MRR 0.194.
+  - 0.45 domina 0.30 en las cuatro métricas; MRR +0.13 vs baseline pre-BM25.
+  - Decisión de default (0.30 → 0.45) pendiente de confirmación de usuario.
 ## 6. No es trabajo pendiente
 
 - `worker.ts`, `mcp-do.ts`, wrangler deploy: permanecen en TS (Cloudflare es target TS).

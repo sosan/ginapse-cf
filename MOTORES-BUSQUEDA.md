@@ -91,10 +91,13 @@ empeora (83.0%).
 
 ## Recomendación (orden de palancas)
 
-1. **Upgrade ClickHouse 25.8 → 26.2** en CI (índice invertido acelera el filtrado FTS)
-   + **calcular BM25 en Go** sobre los candidatos que devuelve el índice (k1=1.2, b=0.75,
-   avgdl en tabla auxiliar). O esperar a 26.11+ con `allow_experimental_text_index_scoring`.
-   De binario a BM25 continuo en la señal FTS (peso 0.30 en HybridV4).
+1. ✅ **BM25 real en Go** (2026-12-19, commit 2b45952): Okapi BM25 (k1=1.2, b=0.75, IDF +1)
+   sobre stats por proyecto (`fts_docs`/`fts_postings`), integrado en HybridV4 vía
+   `LexicalRanker` + max-normalization `/(rrfK+1)`. Bench CI (n=494, samples=3):
+   w_fts=0.30 → R@50 82.3 / R@200 95.6 / MRR 0.435; w_fts=0.45 → R@50 86.0 / R@200 96.7 /
+   MRR 0.472. **Pendiente**: upgrade ClickHouse 25.8 → 26.2 en CI (índice invertido
+   acelera filtrado FTS) y decidir default `GINAPSE_W_FTS` (0.30 → 0.45). Esperar a
+   26.11+ sigue siendo opción a evaluar cuando llegue `bm25()` nativo.
 2. Si eso no basta: **Qdrant sparse (BM25) + dense hybrid** en entrypoint self-hosted,
    comparar contra CH 26.2.
 3. DuckDB solo si se implementa `match_bm25` vía ext fts **y** se cierra primero la brecha

@@ -189,6 +189,36 @@ con/sin gate usando `internal/eval` (harness ya existe). Hasta entonces: opt-in 
   float32 LE 4 bytes, DDL `Array(Float32)`, detección de tipo viejo dropea
   tablas BFloat16 en dev. Suite local verde + integración CH OK.
 
+## 5g. BM25 real en señal léxica (Okapi) ✅ (2026-12-19, commit 2b45952)
+- Okapi BM25 implementado en Go sobre stats por proyecto en ClickHouse:
+  - IDF plus-one: `log1p((N-df+0.5)/(df+0.5))` (siempre >= 0), k1=1.2, b=0.75.
+  - Tokenizador con paridad `splitByNonAlpha`+`lowerUTF8` (Unicode lowercase, mismo
+    split que CH); test de paridad PASS.
+  - Stats en `fts_docs(project, doc_id, doc_len)` y `fts_postings(project, term,
+    doc_id, tf)`; `EnsureSchema` backfillea desde `observations` (idempotente, skip si
+    `count(fts_docs) >= count(observations)`); verificado en CI local (818 obs:
+    818 docs, 28712 postings; re-run skip en ~1.7s).
+  - Documento BM25 = `title + " " + content` (mismo criterio que FTS nativo CH).
+  - Hooks `Store: Save / update (sólo title|content) / Delete` mantienen stats; `updateState`
+    no las toca. Deletes vía lightweight `DELETE FROM <t> WHERE ...`.
+  - Candidatos propios (no intersección con resultados vectoriales): `RankBM25` trae
+    términos con df > 0.9·N descartados, términos duplicados de la query deduplicados,
+    puntúa en Go todos los matches hasta tope implícito.
+  - Señal al hybrid vía max-normalization a (0,1] y escala `/(rrfK+1)` para conservar
+    semántica de `GINAPSE_W_FTS` (default 0.30); candidatos BM25 se suman a `allIDs` y
+    se hidratan vía `GetBatch`. Stores sin `LexicalRanker` conservan path FTS→RRF.
+  - Error en BM25 → error en la pipeline (sin fallback silencioso).
+- Interfaz `LexicalRanker` en `internal/core/ports.go`; scoring en
+  `internal/clickhouse/fts.go` (`RankBM25`); BM25 puro en `internal/core/bm25.go`.
+- Validación numérica vs referencia (`rank_bm25` con IDF plus-one, queries
+  deduplicadas): overlap@1/5/10/20 = 1.0/1.0/1.0/0.997, max diff relativo ~5e-16.
+  Divergencia vs `rank_bm25` stock documentada: stock usa IDF crudo y cuenta términos
+  duplicados → overlap@1=1.0, @5=0.946, @10=0.922, @20=0.915, Spearman 0.851.
+  Validación local sobre corpus LoCoMo reducido (818 obs, 303/1986 queries rankeables).
+- Bench LoCoMo completo (samples=3, k=200, rerank=1, ann=0) lanzado contra commit
+  2b45952: runs 50356371764 (w_fts=0.30) y 50356380268 (w_fts=0.45). Resultados
+  pendientes de reportar; comparar vs baselines (w_fts=0.30 → R@50 86.2 / R@200 98.1 /
+  MRR 0.342; w_fts=0 → R@50 74.8 / R@200 90.8 / MRR 0.194).
 ## 6. No es trabajo pendiente
 
 - `worker.ts`, `mcp-do.ts`, wrangler deploy: permanecen en TS (Cloudflare es target TS).

@@ -24,15 +24,27 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
   beta 25.12, **GA en 26.2**. PERO: solo **filtra**, no puntúa. `hasToken`/`hasAnyTokens`/
   `hasAllTokens`/`hasPhrase` devuelven `UInt8` 0/1; el post GA dice textualmente que el
   text index "is not a relevance engine". **No hay `token_bm25` en 26.2.**
-- **BM25 scoring llega después**: PR #117519 añade función `bm25([k1, b])` detrás de
+- **2026-12-19 — BM25 real ya implementado en Go** (no SQL manual): stats por
+  proyecto en `fts_docs(project, doc_id, doc_len)` y `fts_postings(project, term,
+  doc_id, tf)`; `EnsureSchema` backfillea desde `observations` (idempotente, skip si
+  `count(fts_docs) >= count(observations)`). Scoring en `internal/clickhouse/fts.go`
+  (`RankBM25`): Okapi BM25 (k1=1.2, b=0.75) con IDF +1
+  (`log1p((N-df+0.5)/(df+0.5))`, siempre >= 0), términos con df > 0.9·N descartados,
+  términos duplicados de la query deduplicados. Tokenizador con paridad
+  `splitByNonAlpha`+`lowerUTF8`. Señal alimenta hybrid vía max-normalization a
+  (0,1] y se escala por `1/(rrfK+1)` para conservar semántica de `GINAPSE_W_FTS`
+  (default 0.30). Validado vs referencia (`rank_bm25` con IDF plus-one): overlap@1/5/10/20
+  = 1.0/1.0/0.98/0.98, max diff relativo ~5e-16. Divergencia con `rank_bm25` stock
+  documentada: stock usa IDF crudo `log((N-df+0.5)/(df+0.5))` y cuenta términos
+  duplicados de la query; overlap medido 0.84-0.88. PR #117519 sigue abierto en CH;
+  la implementación Go es independiente.
+- **BM25 nativo de CH**: PR #117519 añade función `bm25([k1, b])` detrás de
   `allow_experimental_text_index_scoring` (draft #125775 guarda estadísticas por parte:
-  nº docs, longitud media, document frequency), apuntando a ~26.11. Hasta entonces,
-  BM25 se calcula en SQL manual sobre los candidatos que filtra el índice:
-  `hasAnyTokens(col, tokens)` en el WHERE + `sum(...)` con la fórmula Okapi BM25
-  (k1=1.2, b=0.75) en el SELECT/ORDER BY, con `avgdl` en tabla auxiliar.
-- Upgrade a 26.2 sigue valiendo (filtrado rápido con índice), pero el salto BM25 real
-  exige o bien esperar a 26.11+ con la flag experimental, o bien calcular BM25 en Go
-  sobre los candidatos del índice (más control, sin depender de versión).
+  nº docs, longitud media, document frequency), apuntando a ~26.11. Si llega, se
+  evaluaría reemplazar/complementar el scoring Go; hasta entonces no hay función nativa.
+  `hasAnyTokens` sigue siendo solo filtro; la fórmula la aplicamos en Go.
+- Upgrade a 26.2 sigue valiendo para filtrado rápido con índice nativo; cuando 26.11+
+  traiga `bm25()` nativo, evaluar migración (control total hoy está en Go).
 - ANN vectorial: índice vector similarity experimental (HNSW-like); en el bench usamos
   scan exacto (`ann=0`, determinista).
 - Sin ColBERT/MaxSim nativo; sin BFS nativo (el grafo vive en Go, `graph.go`).

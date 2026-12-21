@@ -199,7 +199,7 @@ TEI_URL=http://127.0.0.1:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
   `vectors_root|wing|room|drawer`.
 - El adaptador crea la base y las tablas de forma idempotente al arrancar
   (`EnsureSchema`), calcadas sobre `migrations/other-engines/clickhouse.sql`
-  (CH >= 25.8 LTS en los compose). El compose aplica las migraciones a la db
+  (CH >= 26.2 en los compose). El compose aplica las migraciones a la db
   correcta vía `docker/initdb-ch.sh`; el adapter no depende de initdb.
 - `observations` es `ReplacingMergeTree(updated_at) ORDER BY (project, id)`:
   el upsert por id reemplaza de verdad (en CH no hay UNIQUE; el upsert por

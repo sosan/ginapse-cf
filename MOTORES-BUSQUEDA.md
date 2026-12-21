@@ -7,8 +7,8 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
 
 | Motor | FTS/BM25 | Vectores ANN | Multi-vector (ColBERT) | Grafo (BFS) | Veredicto para ginapse |
 |---|---|---|---|---|---|
-| **ClickHouse 25.8 (actual)** | No nativo (FTS binario propio) | Sí (experimental) | No | No (BFS en Go) | **Ganador del bench: 87.4%** |
-| ClickHouse 26.2+ | **Sí, índice invertido en producción** (`token_bm25`) | Sí | No | No | Candidato a upgrade |
+| **ClickHouse 26.2 (actual)** | Índice text GA; FTS binario propio aún en uso | Sí | No | No | Bench pendiente re-run |
+| ClickHouse 26.2+ | Índice `text` invertido (filtra, no puntúa); sin `token_bm25` | Sí | No | No | En uso |
 | **DuckDB + ext fts** | **Sí, BM25 real** (`match_bm25`) | No maduro (vss experimental, brute-force) | Sí vía ARRAY | Sí vía recursive CTE | Probado: 75.6% (12 pts bajo CH) |
 | Qdrant | Sparse vectors (SPLADE/BM25) nativo + hybrid | HNSW maduro | No nativo | No | Alternativa self-hosted (ya hay entrypoint) |
 | pgvector/pgvectorscale | No | HNSW/DiskANN | No | No (pgsql recursivo sí) | Simple, sin lexical |
@@ -18,7 +18,7 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
 
 ## ClickHouse
 
-- **25.8 (el que corre CI)**: sin índice invertido nativo. Nuestro FTS es score binario
+- **25.8 (CI hasta dic 2026)**: sin índice invertido nativo. Nuestro FTS es score binario
   (match → peso fijo), no BM25 con gradación TF-IDF.
 - **25.9 → 25.12 → 26.2 (mar 2026)**: índice invertido columnar — experimental 25.9,
   beta 25.12, **GA en 26.2**. PERO: solo **filtra**, no puntúa. `hasToken`/`hasAnyTokens`/
@@ -95,8 +95,9 @@ empeora (83.0%).
    sobre stats por proyecto (`fts_docs`/`fts_postings`), integrado en HybridV4 vía
    `LexicalRanker` + max-normalization `/(rrfK+1)`. Bench CI (n=494, samples=3):
    w_fts=0.30 → R@50 82.3 / R@200 95.6 / MRR 0.435; w_fts=0.45 → R@50 86.0 / R@200 96.7 /
-   MRR 0.472. **Pendiente**: upgrade ClickHouse 25.8 → 26.2 en CI (índice invertido
-   acelera filtrado FTS) y decidir default `GINAPSE_W_FTS` (0.30 → 0.45). Esperar a
+   MRR 0.472. Upgrade CH 25.8 → 26.2 hecho en CI/compose/Docker; filtrado FTS vía
+   índice `text` + `hasAnyTokens`. **Pendiente**: bench A/B post-upgrade (¿mejora
+   latencia/recall del FTS?) y decidir default `GINAPSE_W_FTS` (0.30 → 0.45). Esperar a
    26.11+ sigue siendo opción a evaluar cuando llegue `bm25()` nativo.
 2. Si eso no basta: **Qdrant sparse (BM25) + dense hybrid** en entrypoint self-hosted,
    comparar contra CH 26.2.

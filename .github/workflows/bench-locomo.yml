@@ -65,7 +65,7 @@ jobs:
       TMPDIR: /home/runner/tmp
     services:
       clickhouse:
-        image: clickhouse/clickhouse-server:25.8
+        image: clickhouse/clickhouse-server:26.2
         env:
           CLICKHOUSE_DB: ginapse
           CLICKHOUSE_USER: ginapse

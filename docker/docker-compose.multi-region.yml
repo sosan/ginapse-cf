@@ -81,7 +81,7 @@ services:
   # Observations written locally, synced nightly across regions.
 
   clickhouse-eu:
-    image: clickhouse/clickhouse-server:24-alpine
+    image: clickhouse/clickhouse-server:26.2-alpine
     container_name: ginapse-clickhouse-eu
     restart: unless-stopped
     ports:

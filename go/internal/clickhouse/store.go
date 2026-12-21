@@ -101,7 +101,7 @@ func (s *Store) EnsureSchema() error {
 			topic_key       String DEFAULT '',
 			scope           LowCardinality(String) DEFAULT 'project',
 			project         LowCardinality(String),
-			room            LowCardinality(String) DEFAULT '', -- LC solo en installs nuevos: en CH 25.8 no se puede MODIFY una columna con índice (idx_obs_room)
+			room            LowCardinality(String) DEFAULT '', -- LC solo en installs nuevos: en CH 26.2 no se puede MODIFY una columna con índice (idx_obs_room)
 			session_id      String,
 			agent           LowCardinality(String) DEFAULT '',
 			prompt_context  String DEFAULT '' CODEC(ZSTD(3)),
@@ -129,10 +129,9 @@ func (s *Store) EnsureSchema() error {
 			CONSTRAINT chk_type    CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale'),
 			CONSTRAINT chk_scope   CHECK scope IN ('project','personal'),
 			CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted'),
-			INDEX idx_title_fts   title   TYPE tokenbf_v1(8192, 3, 0) GRANULARITY 4,
-			INDEX idx_content_fts content TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
-			INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0) GRANULARITY 4,
-			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
+			INDEX idx_title_text   lower(title)   TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
+			INDEX idx_content_text lower(content) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
+			INDEX idx_topic_text   lower(topic_key) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
 			INDEX idx_created  created_at TYPE minmax GRANULARITY 1,
 			INDEX idx_obs_id   id TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -256,7 +255,7 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE observations ADD COLUMN IF NOT EXISTS parent_id String DEFAULT ''",
 		// schema-pk-prioritize-filters: created_at al ORDER BY (ver CREATE arriba)
 		// NOTA (schema-pk-prioritize-filters): el ORDER BY ideal sería
-		// (project, created_at, id), pero en CH 25.8 PRIMARY KEY es inmutable
+		// (project, created_at, id), pero en CH 26.2 PRIMARY KEY es inmutable
 		// y debe ser prefix del ORDER BY → no se puede migrar en vivo.
 		// created_at queda cubierto por el skip index minmax idx_created.
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_strength strength TYPE minmax GRANULARITY 1",
@@ -265,6 +264,12 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_agent agent TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_privacy privacy TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_superseded superseded_by TYPE bloom_filter(0.01) GRANULARITY 1",
+		// Índices de texto invertidos (CH >= 26.2). ADD INDEX IF NOT EXISTS no
+		// materializa datos previos; para ello, por índice:
+		//   ALTER TABLE observations MATERIALIZE INDEX idx_title_text; (idem content/topic)
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_title_text lower(title) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_content_text lower(content) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
+		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_topic_text lower(topic_key) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64 DEFAULT 0",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed String DEFAULT '[]'",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id String DEFAULT ''",
@@ -344,7 +349,7 @@ func (s *Store) EnsureSchema() error {
 	}
 	// Tipo de columna vector (siempre, también con NO_ANN): en dev una
 	// tabla vieja con otro tipo se dropea y se recrea. Después, índice ANN
-	// HNSW nativo (CH >= 25.8) cuando las dims son fijas. Un fallo aquí no
+	// HNSW nativo (CH >= 26.2) cuando las dims son fijas. Un fallo aquí no
 	// rompe el startup: el query vectorial cae a scan exacto (s.ann=false).
 	if s.dims > 0 {
 		if err := s.ensureVectorColumnType(); err != nil {
@@ -638,7 +643,7 @@ func (s *Store) ensureANNIndexes() error {
 	want := fmt.Sprintf("vector_similarity('hnsw', 'cosineDistance', %d)", s.dims)
 	for _, level := range []string{"root", "wing", "room", "drawer"} {
 		table := vectorTables[level]
-		// system.indexes no existe en CH 25.8: los índices secundarios viven
+		// system.indexes no existe en CH 26.2: los índices secundarios viven
 		// en el create_table_query de system.tables.
 		rows, err := s.selectMaps(
 			"SELECT create_table_query AS def FROM system.tables WHERE database = {db:String} AND name = {t:String}",

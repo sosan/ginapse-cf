@@ -18,7 +18,7 @@
 services:
   # ── ClickHouse — reads, FTS, vector search ──────────────────────
   clickhouse:
-    image: clickhouse/clickhouse-server:25.8-alpine
+    image: clickhouse/clickhouse-server:26.2-alpine
     container_name: ginapse-clickhouse
     restart: unless-stopped
     ports:

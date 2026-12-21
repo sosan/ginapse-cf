@@ -424,6 +424,12 @@ ALTER TABLE vectors_drawer ADD COLUMN IF NOT EXISTS model String DEFAULT '';
 -- Skip indexes added after v0.1 (no-ops when the CREATE TABLE already has them).
 ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_id id TYPE bloom_filter(0.01) GRANULARITY 1;
 ALTER TABLE sessions ADD INDEX IF NOT EXISTS idx_sess_started started_at TYPE minmax GRANULARITY 1;
+-- Text indexes (CH >= 26.2). ADD INDEX IF NOT EXISTS does not backfill existing
+-- parts; on pre-existing tables run, per index:
+--   ALTER TABLE observations MATERIALIZE INDEX idx_title_text;  (idem content/topic)
+ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_title_text lower(title) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1;
+ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_content_text lower(content) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1;
+ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_topic_text lower(topic_key) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1;
 
 -- ── 3. Version column default ─────────────────────────────────────
 -- Metadata-only. Undoes a DEFAULT now() that an earlier migration applied.

@@ -328,26 +328,23 @@ func (s *Store) Search(query string, opts core.SearchOpts) ([]core.SearchResult,
 	}
 
 	scoreParts := make([]string, 0, len(terms))
-	idxTerms := make([]string, 0, len(terms))
+	tokenConds := make([]string, 0, len(terms))
 	for i, term := range terms {
 		name := fmt.Sprintf("t%d", i)
 		params[name] = term
 		placeholder := "{" + name + ":String}"
-		idxTerms = append(idxTerms, "'"+strings.ToLower(term)+"'")
+		// Skip indexes tokenbf/ngrambf + fallback de substring: hasToken
+		// pierde puntuación y palabras parciales.
+		tokenConds = append(tokenConds, fmt.Sprintf(
+			"(hasToken(title, %[1]s) OR hasToken(content, %[1]s) OR positionCaseInsensitiveUTF8(title, %[1]s) > 0 OR positionCaseInsensitiveUTF8(content, %[1]s) > 0)",
+			placeholder))
 		scoreParts = append(scoreParts, fmt.Sprintf(
 			"((positionCaseInsensitiveUTF8(title, %[1]s) > 0) * 2 + (positionCaseInsensitiveUTF8(content, %[1]s) > 0))",
 			placeholder))
 	}
-	// Candidato via text index invertido (CH >= 26.2). El índice va sobre
-	// lower(col); el literal de array es seguro sin escape porque los términos
-	// ya vienen saneados a letras/números y se pasan a minúsculas aquí.
-	// Sin fallback de substring: hasAnyTokens en el WHERE
-	// desactiva el pruning (verificado con EXPLAIN indexes = 1).
-	if len(idxTerms) > 0 {
-		arr := "[" + strings.Join(idxTerms, ", ") + "]"
-		conditions = append(conditions, fmt.Sprintf(
-			"(hasAnyTokens(lower(title), %[1]s) OR hasAnyTokens(lower(content), %[1]s) OR hasAnyTokens(lower(topic_key), %[1]s))",
-			arr))
+	// Semántica TS: UN grupo OR sobre todos los términos (match ANY), no AND.
+	if len(tokenConds) > 0 {
+		conditions = append(conditions, "("+strings.Join(tokenConds, " OR ")+")")
 	}
 	scoreExpr := "1"
 	if len(scoreParts) > 0 {

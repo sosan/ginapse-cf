@@ -129,9 +129,10 @@ func (s *Store) EnsureSchema() error {
 			CONSTRAINT chk_type    CHECK type IN ('bugfix','architecture','decision','pattern','config','discovery','learning','rationale'),
 			CONSTRAINT chk_scope   CHECK scope IN ('project','personal'),
 			CONSTRAINT chk_privacy CHECK privacy IN ('public','local','session','redacted'),
-			INDEX idx_title_text   lower(title)   TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
-			INDEX idx_content_text lower(content) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
-			INDEX idx_topic_text   lower(topic_key) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1,
+			INDEX idx_title_fts   title   TYPE tokenbf_v1(8192, 3, 0) GRANULARITY 4,
+			INDEX idx_content_fts content TYPE tokenbf_v1(16384, 3, 0) GRANULARITY 4,
+			INDEX idx_topic_fts   topic_key TYPE tokenbf_v1(4096, 3, 0) GRANULARITY 4,
+			INDEX idx_title_ngram title TYPE ngrambf_v1(4, 8192, 3, 0) GRANULARITY 4,
 			INDEX idx_created  created_at TYPE minmax GRANULARITY 1,
 			INDEX idx_obs_id   id TYPE bloom_filter(0.01) GRANULARITY 1,
 			INDEX idx_obs_session session_id TYPE bloom_filter(0.01) GRANULARITY 1,
@@ -264,12 +265,12 @@ func (s *Store) EnsureSchema() error {
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_agent agent TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_privacy privacy TYPE bloom_filter(0.01) GRANULARITY 1",
 		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_obs_superseded superseded_by TYPE bloom_filter(0.01) GRANULARITY 1",
-		// Índices de texto invertidos (CH >= 26.2). ADD INDEX IF NOT EXISTS no
-		// materializa datos previos; para ello, por índice:
-		//   ALTER TABLE observations MATERIALIZE INDEX idx_title_text; (idem content/topic)
-		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_title_text lower(title) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
-		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_content_text lower(content) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
-		"ALTER TABLE observations ADD INDEX IF NOT EXISTS idx_topic_text lower(topic_key) TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 1",
+		// Los índices text de 26.2 no están cableados al ranking léxico
+		// (HybridV4 usa RankBM25 sobre fts_docs/fts_postings), así que se
+		// retiran para no pagar su coste de construcción en cada insert.
+		"ALTER TABLE observations DROP INDEX IF EXISTS idx_title_text",
+		"ALTER TABLE observations DROP INDEX IF EXISTS idx_content_text",
+		"ALTER TABLE observations DROP INDEX IF EXISTS idx_topic_text",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS last_activity Int64 DEFAULT 0",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS beliefs_formed String DEFAULT '[]'",
 		"ALTER TABLE sessions ADD COLUMN IF NOT EXISTS episode_id String DEFAULT ''",

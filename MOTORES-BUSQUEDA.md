@@ -7,8 +7,8 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
 
 | Motor | FTS/BM25 | Vectores ANN | Multi-vector (ColBERT) | Grafo (BFS) | Veredicto para ginapse |
 |---|---|---|---|---|---|
-| **ClickHouse 26.2 (actual)** | Índice text GA; FTS binario propio aún en uso | Sí | No | No | Bench pendiente re-run |
-| ClickHouse 26.2+ | Índice `text` invertido (filtra, no puntúa); sin `token_bm25` | Sí | No | No | En uso |
+| **ClickHouse 26.2 (actual)** | BM25 Okapi en Go sobre `fts_postings` (índice invertido propio); `text` GA retirado por no cableado | Sí | No | No | En uso |
+| ClickHouse 26.2+ | Índice `text` invertido (filtra, no puntúa); sin `token_bm25` | Sí | No | No | Retirado: `HybridV4` usa `RankBM25`, nunca consulta `hasAnyTokens` |
 | **DuckDB + ext fts** | **Sí, BM25 real** (`match_bm25`) | No maduro (vss experimental, brute-force) | Sí vía ARRAY | Sí vía recursive CTE | Probado: 75.6% (12 pts bajo CH) |
 | Qdrant | Sparse vectors (SPLADE/BM25) nativo + hybrid | HNSW maduro | No nativo | No | Alternativa self-hosted (ya hay entrypoint) |
 | pgvector/pgvectorscale | No | HNSW/DiskANN | No | No (pgsql recursivo sí) | Simple, sin lexical |
@@ -43,8 +43,14 @@ ClickHouse 25.8 + TEI bge-base-en-v1.5 (N=494, k=200, rerank=1, ann=0, run CI 48
   nº docs, longitud media, document frequency), apuntando a ~26.11. Si llega, se
   evaluaría reemplazar/complementar el scoring Go; hasta entonces no hay función nativa.
   `hasAnyTokens` sigue siendo solo filtro; la fórmula la aplicamos en Go.
-- Upgrade a 26.2 sigue valiendo para filtrado rápido con índice nativo; cuando 26.11+
-  traiga `bm25()` nativo, evaluar migración (control total hoy está en Go).
+- Los índices `text` de 26.2 se añadieron en `d18e5bc` pero **nunca se
+  consultaron**: `HybridV4` (`core/hybrid.go:55-83`) usa `RankBM25` sobre
+  `fts_docs`/`fts_postings` y salta `Store.Search` (verificado con
+  `system.query_log`: 0 consultas con `hasAnyTokens` en un bench completo).
+  Se retiraron en el commit siguiente; el índice invertido que sí se usa es
+  `fts_postings`, ordenado por `(project, term, doc_id)` y consultado en una
+  sola query `term IN (...)` por búsqueda. Cuando 26.11+ traiga `bm25()`
+  nativo, evaluar migración (control total hoy está en Go).
 - ANN vectorial: índice vector similarity experimental (HNSW-like); en el bench usamos
   scan exacto (`ann=0`, determinista).
 - Sin ColBERT/MaxSim nativo; sin BFS nativo (el grafo vive en Go, `graph.go`).

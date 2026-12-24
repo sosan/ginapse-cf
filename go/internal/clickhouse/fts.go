@@ -49,48 +49,51 @@ func (s *Store) RankBM25(project, query string, limit int) ([]core.SearchResult,
 		return nil, nil
 	}
 
-	// Per-term: df plus the posting rows (deduped defensively).
+	// Una sola consulta sobre el índice invertido fts_postings, ordenado por
+	// (project, term, doc_id): el IN de términos aprovecha la primary key y
+	// evita el N+1 (antes 2 consultas por término: df + postings).
+	// df se deriva del nº de doc_ids devueltos por término; FINAL deduplica.
 	const dfCutoffRatio = 0.9
 	maxDF := int64(float64(n) * dfCutoffRatio)
-	type postings struct {
-		idf  float64
-		rows []map[string]any
-	}
-	perTerm := make(map[string]postings, len(tokens))
+	postParams := map[string]string{"project": project}
+	postPlaceholders := make([]string, 0, len(tokens))
+	seenTok := make(map[string]bool, len(tokens))
 	for _, tok := range tokens {
-		if _, ok := perTerm[tok]; ok {
+		if seenTok[tok] {
 			continue
 		}
-		dfp, err := s.selectMaps(
-			`SELECT count() AS df FROM (SELECT DISTINCT doc_id FROM fts_postings FINAL WHERE project = {project:String} AND term = {term:String})`,
-			map[string]string{"project": project, "term": tok})
-		if err != nil {
-			return nil, fmt.Errorf("bm25: df for %q: %w", tok, err)
-		}
-		if len(dfp) == 0 {
-			return nil, fmt.Errorf("bm25: df query returned no rows for %q", tok)
-		}
-		df := toInt64(dfp[0]["df"])
-		if df == 0 || df > maxDF {
-			perTerm[tok] = postings{}
+		seenTok[tok] = true
+		name := fmt.Sprintf("t%d", len(postPlaceholders))
+		postParams[name] = tok
+		postPlaceholders = append(postPlaceholders, "{"+name+":String}")
+	}
+	prows, err := s.selectMaps(
+		`SELECT term, doc_id, sum(tf) AS tf FROM fts_postings FINAL
+		 WHERE project = {project:String} AND term IN (`+joinComma(postPlaceholders)+`)
+		 GROUP BY term, doc_id`,
+		postParams)
+	if err != nil {
+		return nil, fmt.Errorf("bm25: postings: %w", err)
+	}
+	dfByTerm := map[string]int{}
+	for _, r := range prows {
+		dfByTerm[toString(r["term"])]++
+	}
+	idfByTerm := map[string]float64{}
+	for term, df := range dfByTerm {
+		if df == 0 || int64(df) > maxDF {
 			continue
 		}
-		prows, err := s.selectMaps(
-			`SELECT doc_id, sum(tf) AS tf FROM fts_postings FINAL WHERE project = {project:String} AND term = {term:String} GROUP BY doc_id`,
-			map[string]string{"project": project, "term": tok})
-		if err != nil {
-			return nil, fmt.Errorf("bm25: postings for %q: %w", tok, err)
-		}
-		idf := math.Log1p((float64(n) - float64(df) + 0.5) / (float64(df) + 0.5))
-		perTerm[tok] = postings{idf: idf, rows: prows}
+		idfByTerm[term] = math.Log1p((float64(n) - float64(df) + 0.5) / (float64(df) + 0.5))
 	}
 
-	// Candidate doc IDs (union of posting lists).
+	// Candidate doc IDs (unión de posting lists, solo términos válidos).
 	candSet := map[string]bool{}
-	for _, p := range perTerm {
-		for _, r := range p.rows {
-			candSet[toString(r["doc_id"])] = true
+	for _, r := range prows {
+		if _, ok := idfByTerm[toString(r["term"])]; !ok {
+			continue
 		}
+		candSet[toString(r["doc_id"])] = true
 	}
 	if len(candSet) == 0 {
 		return nil, nil
@@ -129,21 +132,20 @@ func (s *Store) RankBM25(project, query string, limit int) ([]core.SearchResult,
 
 	// Score: for each doc, sum idf*tfNorm over query terms present in it.
 	scores := map[string]float64{}
-	for _, p := range perTerm {
-		if p.rows == nil {
+	for _, r := range prows {
+		idf, ok := idfByTerm[toString(r["term"])]
+		if !ok {
 			continue
 		}
-		for _, r := range p.rows {
-			docID := toString(r["doc_id"])
-			tf := toInt64(r["tf"])
-			dl := docLen[docID]
-			if tf <= 0 || dl <= 0 {
-				continue
-			}
-			f := float64(tf)
-			tfNorm := f * (core.BM25K1 + 1) / (f + core.BM25K1*(1-core.BM25B+core.BM25B*(float64(dl)/avgdl)))
-			scores[docID] += p.idf * tfNorm
+		docID := toString(r["doc_id"])
+		tf := toInt64(r["tf"])
+		dl := docLen[docID]
+		if tf <= 0 || dl <= 0 {
+			continue
 		}
+		f := float64(tf)
+		tfNorm := f * (core.BM25K1 + 1) / (f + core.BM25K1*(1-core.BM25B+core.BM25B*(float64(dl)/avgdl)))
+		scores[docID] += idf * tfNorm
 	}
 	if len(scores) == 0 {
 		return nil, nil

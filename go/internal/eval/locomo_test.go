@@ -67,3 +67,22 @@ func TestRunLoCoMoSynthetic(t *testing.T) {
 		t.Fatalf("falta obs session_1/D1:1 (ok=%v err=%v)", ok, err)
 	}
 }
+
+func TestScoreLoCoMoCasesDeduplicatesEpisodeExpansion(t *testing.T) {
+	// Un episodio en el puesto 0 expande sus turnos, repitiendo el mismo ID
+	// de evidencia muchas veces dentro del top-50. Sin deduplicar, R@50
+	// y P@50 se inflan por encima de 1.
+	cases := []core.CaseResult{{
+		ExpectedIDs:  []string{"ev-1"},
+		RetrievedIDs: []string{"ep-1", "ev-1", "ev-1", "ev-1", "other"},
+		RecallAtK:    1,
+		MRR:          0.5, // ev-1 en posición 2 del ranking deduplicado del core
+	}}
+	r1, r50, r200, mrr, p50 := scoreLoCoMoCases(cases)
+	if r1 != 0 || r50 != 1 || r200 != 1 || mrr != 0.5 {
+		t.Fatalf("r1=%v r50=%v r200=%v mrr=%v, want 0,1,1,0.5", r1, r50, r200, mrr)
+	}
+	if want := 1.0 / 3; p50 != want { // 1 hit / 3 IDs únicos ("ep-1", "ev-1", "other")
+		t.Fatalf("p50=%v, want %v", p50, want)
+	}
+}

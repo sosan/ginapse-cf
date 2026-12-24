@@ -319,41 +319,60 @@ func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bo
 	}
 	fmt.Fprintf(os.Stderr, "[locomo] eval %d casos en %s\n", len(cases), time.Since(t0).Round(time.Millisecond))
 	rep.N = res.NumCases
-	var r1, r50, r200, mrr, p50 float64
-	for _, cr := range res.Cases {
-		want := map[string]bool{}
-		for _, id := range cr.ExpectedIDs {
-			want[id] = true
-		}
-		h50 := 0
-		for i, id := range cr.RetrievedIDs {
-			if !want[id] {
-				continue
-			}
-			if i == 0 {
-				r1++
-			}
-			if i < 50 {
-				h50++
-			}
-		}
-		r50 += float64(h50) / float64(len(cr.ExpectedIDs))
-		r200 += cr.RecallAtK
-		mrr += cr.MRR
-		if len(cr.RetrievedIDs) > 0 {
-			p50 += float64(h50) / float64(min(50, len(cr.RetrievedIDs)))
-		}
-	}
-	n := float64(rep.N)
-	if n > 0 {
-		rep.R1 = r1 / n
-		rep.R50 = r50 / n
-		rep.R200 = r200 / n
-		rep.MRR = mrr / n
-		rep.P50 = p50 / n
-	}
+	rep.R1, rep.R50, rep.R200, rep.MRR, rep.P50 = scoreLoCoMoCases(res.Cases)
 	rep.Memory = collectMemory()
 	fmt.Fprintf(os.Stderr, "[locomo] memoria: go heap=%.1fMB sys=%.1fMB ch=%.1fMB parts=%.1fMB\n",
 		rep.Memory.GoHeapAllocMB, rep.Memory.GoSysMB, rep.Memory.CHMemoryMB, rep.Memory.CHPartsMB)
 	return rep, nil
+}
+
+// scoreLoCoMoCases agrega R@1 / R@50 / R@200 / MRR / P@50 sobre los resultados
+// de core.EvaluateRetrieval. RetrievedIDs incluye los turnos expandidos de los
+// episodios recuperados, así que puede repetir IDs: se deduplica conservando el
+// orden antes de contar hits, para que R@50 y P@50 nunca superen 1.
+func scoreLoCoMoCases(cases []core.CaseResult) (r1, r50, r200, mrr, p50 float64) {
+	for _, cr := range cases {
+		want := map[string]bool{}
+		for _, id := range cr.ExpectedIDs {
+			want[id] = true
+		}
+		seen := make(map[string]bool, len(cr.RetrievedIDs))
+		uniq := make([]string, 0, min(50, len(cr.RetrievedIDs)))
+		for _, id := range cr.RetrievedIDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			uniq = append(uniq, id)
+		}
+		h50 := 0
+		for i, id := range uniq {
+			if i >= 50 {
+				break
+			}
+			if want[id] {
+				h50++
+				if i == 0 {
+					r1++
+				}
+			}
+		}
+		if len(cr.ExpectedIDs) > 0 {
+			r50 += float64(h50) / float64(len(cr.ExpectedIDs))
+		}
+		r200 += cr.RecallAtK
+		mrr += cr.MRR
+		if len(uniq) > 0 {
+			p50 += float64(h50) / float64(min(50, len(uniq)))
+		}
+	}
+	n := float64(len(cases))
+	if n > 0 {
+		r1 /= n
+		r50 /= n
+		r200 /= n
+		mrr /= n
+		p50 /= n
+	}
+	return r1, r50, r200, mrr, p50
 }

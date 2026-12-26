@@ -284,8 +284,9 @@ R@1 0,3360**. El reranker no mejoró sobre A (R@200 idéntico, R@50 −1,83 pp):
 con `bge-reranker-base` float32 nativo desplaza evidencia fuera del top-50;
 `GINAPSE_W_FTS=0.45` sin rerank (variante A) es la mejor configuración medida.
 
-**Validación de consolidación C2-lite** (commit `e9f133e`; `w_fts=0.45` ya es
-el default, sin env vars adicionales ni rerank):
+**Validación de consolidación C2-lite** (commit `e9f133e`, revertido en
+`0b94402`: mejoró R@200 pero bajó R@50; `w_fts=0.45` ya es el default, sin
+env vars adicionales ni rerank):
 
 ```bash
 reset_ch
@@ -304,7 +305,7 @@ CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
 | A `w_fts=0.45` (default actual) | **0,8422** | 0,9821 | **0,4700** |
 | B `+ rerank=1` top-200 | 0,8239 | 0,9821 | 0,4549 |
 | C1 (comprimir episodios a 1900 chars, **revertido**) | 0,8104 | 0,9796 | 0,4566 |
-| C2-lite (vector de turnos finales en `vectors_room`) | pendiente | — | — |
+| C2-lite (vector de turnos finales en `vectors_room`, **revertido**) | 0,8175 | **0,9889** | 0,4521 |
 | Engram (referencia) | 0,9329 | 0,9759 | 0,5427 |
 
 > **No reutilices nombres de log de variantes anteriores** (`c1-stderr.log`,

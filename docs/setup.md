@@ -200,7 +200,8 @@ if [ ! -d /workspace/ginapse-cf ]; then
   git clone https://github.com/sosan/ginapse-cf /workspace/ginapse-cf
 fi
 cd /workspace/ginapse-cf/go
-go version   # requiere Go >= 1.26 (go.mod); si no está, instalar desde https://go.dev/dl/
+go version   # requiere Go >= 1.26 (go.mod); evitar 'apt install golang' (puede traer versión antigua);
+             # si falta, instalar el tarball oficial desde https://go.dev/dl/
 go build -o ~/bench-262/ginapse ./cmd/ginapse
 curl -sL -o ~/bench-262/locomo10.json \
   https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
@@ -231,6 +232,20 @@ reset_ch() {
 }
 ```
 
+**Comprobación pre-vuelo** (obligatoria antes de cada variante; si el bench
+parece «no responder», casi siempre es disco lleno o binario desactualizado):
+
+```bash
+cd /workspace/ginapse-cf && git pull origin main && cd go && go build -o ~/bench-262/ginapse ./cmd/ginapse
+df -h /                                                                 # >= 5 GB libres
+du -sh /var/log/clickhouse-server/*                                     # stderr.log NO debe crecer
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+curl -sf http://127.0.0.1:8091/info >/dev/null && echo " <- TEI 8091 ok"
+```
+
+Si `stderr.log` crece sin límite o `df` está al 100 %, aplicar **Recuperación
+tras disco lleno** al final de este documento antes de lanzar nada.
+
 Baseline ya medido en este host con `GINAPSE_W_FTS=0.30` (peso anterior; hoy el
 default es 0.45), sin rerank y desde BD limpia:
 **R@50 0,8270 / R@200 0,9767 / MRR 0,4261 / eval 35m44s**.
@@ -252,12 +267,7 @@ Resultado medido en este host: **R@50 0,8422 / R@200 0,9821 / MRR 0,4700 / R@1 0
 **Variante B — `w_fts=0.45` + `rerank=1` top-200 desde cero (~55–60 min):**
 
 ```bash
-reset_ch() {
-  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=DROP DATABASE ginapse'
-  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=CREATE DATABASE ginapse'
-}
 reset_ch
-
 cd ~/bench-262
 GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
 CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
@@ -274,9 +284,32 @@ R@1 0,3360**. El reranker no mejoró sobre A (R@200 idéntico, R@50 −1,83 pp):
 con `bge-reranker-base` float32 nativo desplaza evidencia fuera del top-50;
 `GINAPSE_W_FTS=0.45` sin rerank (variante A) es la mejor configuración medida.
 
-Tiempo total A + B: **~1h40–2h**. Comparar `tune-a-report.json` y
-`tune-b-report.json` contra el baseline (R@50 0,8270) y contra Engram
-(93,29 % R@50).
+**Validación de consolidación C2-lite** (commit `e9f133e`; `w_fts=0.45` ya es
+el default, sin env vars adicionales ni rerank):
+
+```bash
+reset_ch
+cd ~/bench-262
+GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
+CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
+./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 \
+  2> ./c2lite-stderr.log | tee ./c2lite-report.json
+```
+
+| Experimento | R@50 | R@200 | MRR |
+|---|---|---|---|
+| Baseline `w_fts=0.30` | 0,8270 | 0,9767 | 0,4261 |
+| A `w_fts=0.45` (default actual) | **0,8422** | 0,9821 | **0,4700** |
+| B `+ rerank=1` top-200 | 0,8239 | 0,9821 | 0,4549 |
+| C1 (comprimir episodios a 1900 chars, **revertido**) | 0,8104 | 0,9796 | 0,4566 |
+| C2-lite (vector de turnos finales en `vectors_room`) | pendiente | — | — |
+| Engram (referencia) | 0,9329 | 0,9759 | 0,5427 |
+
+> **No reutilices nombres de log de variantes anteriores** (`c1-stderr.log`,
+> `tune-b-stderr.log`, …): si el bench «no responde», comprueba primero la
+> comprobación pre-vuelo y que estás ejecutando el binario recién compilado.
 
 ---
 
@@ -329,8 +362,10 @@ Añadir `--skip-ingest` reutiliza la BD y resuelve `dia_id → ID` por `topic_ke
 | `tei not reachable ... /info: connection refused` | TEI no arrancó; revisar `~/tei-1.7.4/tei.log` y arrancar con `--port 8091` |
 | `failed to build prometheus recorder: Address already in use` | TEI nativo quiere el puerto 9000, ocupado por CH: añadir `--prometheus-port 9001` |
 | `rustc 1.85.1 ... compatible dependency versions` | Usar `cargo install --path router -F ort --locked` o `cargo +stable ...` |
-| `Code: 243 ... NOT_ENOUGH_SPACE` (`Cannot reserve 1.00 MiB`) | Disco lleno durante `fts backfill`; ver **Recuperación tras disco lleno** abajo |
+| `Code: 243 ... NOT_ENOUGH_SPACE` (`Cannot reserve 1.00 MiB`, `WaitForAsyncInsert`) | Puede aparecer incluso con 20 GB libres por la reserva de `async_insert` de CH 26.2; desactivar `async_insert` (ver abajo) y, si el disco está lleno, aplicar **Recuperación tras disco lleno** |
 | `/var/log/clickhouse-server/stderr.log` crece sin límite | Bucle de logging tras quedarse sin disco; truncar y reiniciar CH (ver abajo) |
+| El bench «no responde» / no escribe reporte | Comprobar `df -h /` y `du -sh /var/log/clickhouse-server/*`; aplicar recuperación de disco lleno antes de relanzar |
+| Salida en `c1-stderr.log` o resultados repetidos | Se ejecutó un comando/binario de una variante antigua: `git pull && go build` y usar el nombre de log de la variante actual |
 | `r_at_50 > 1` en reportes antiguos | Bug de duplicados por expansión de episodios, corregido en `34aa7b9` (R@50/P@50 deduplican) |
 | `SIGILL` con `GINAPSE_BACKEND=chdb` | CPU sin AVX2; usar `clickhouse-tei` |
 
@@ -364,6 +399,22 @@ sudo truncate -s 0 /var/log/clickhouse-server/clickhouse-server.log \
 df -h /
 ```
 
+Si `df` está al 100 % pero `system.parts WHERE active` suma poco, el espacio
+está ocupado por **partes huérfanas** en `/var/lib/clickhouse/store` (dejadas
+por `DROP DATABASE` durante inserts fallidos). Con CH parado:
+
+```bash
+sudo service clickhouse-server stop
+sudo rm -rf /var/lib/clickhouse/store/*
+sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-server /var/run/clickhouse-server
+sudo service clickhouse-server start || \
+  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+sleep 8
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+clickhouse-client -q "CREATE DATABASE IF NOT EXISTS ginapse"
+du -sh /var/lib/clickhouse/store
+```
+
 Si hiciera falta borrar también los datos de ClickHouse (⚠ **destruye la BD
 `ginapse` completa**; solo en un contenedor de bench):
 
@@ -383,3 +434,49 @@ Si `CH ok` no aparece o da `Connection refused (localhost:9000)`, revisar
 `tail -40 /var/log/clickhouse-server/stderr.log` y relanzar directamente como
 usuario `clickhouse`. Tras recuperar espacio y verificar `CH ok`, relanzar la
 variante pendiente con `reset_ch`.
+
+**Fix permanente para que `stderr.log` no vuelva a llenarse**: cuando el disco
+se llena, el logger de CH falla al rotar y escribe un stack trace por intento
+en `stderr.log` (bucle que puede generar 20 GB). Desactivar la salida a consola
+y limitar el tamaño de rotación:
+
+```bash
+sudo truncate -s 0 /var/log/clickhouse-server/stderr.log \
+                  /var/log/clickhouse-server/clickhouse-server.log \
+                  /var/log/clickhouse-server/clickhouse-server.err.log
+sudo tee /etc/clickhouse-server/config.d/no-stderr-flood.xml >/dev/null <<'XML'
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>false</console>
+    <size>100M</size>
+    <count>1</count>
+  </logger>
+</clickhouse>
+XML
+sudo service clickhouse-server stop
+sudo service clickhouse-server start || \
+  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+sleep 8
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+df -h /
+```
+
+**Mitigación para `WaitForAsyncInsert / NOT_ENOUGH_SPACE` con disco libre**: si
+CH 26.2 falla al reservar 1 MiB para `async_insert` aunque `df` muestre
+espacio, desactivarlo para el perfil del bench (el cliente Go escribe
+`INSERT ... FORMAT JSONEachRow` síncrono):
+
+```bash
+sudo tee /etc/clickhouse-server/users.d/no-async-insert.xml >/dev/null <<'XML'
+<clickhouse>
+  <profiles>
+    <default>
+      <async_insert>0</async_insert>
+    </default>
+  </profiles>
+</clickhouse>
+XML
+clickhouse-client -q "SYSTEM RELOAD CONFIG"
+clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # 0
+```

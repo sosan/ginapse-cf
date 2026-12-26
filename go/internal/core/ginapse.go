@@ -1865,7 +1865,7 @@ func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
 		if existing, ok, err := c.store.FindByTopicKey(tk, project, "project"); err == nil && ok && existing.Content == content {
 			continue // sin cambios: no re-embeddar
 		}
-		_, err := c.MemSave(MemSaveInput{
+		res, err := c.MemSave(MemSaveInput{
 			Title:    "Episode: " + room,
 			Type:     ObsEpisode,
 			Content:  content,
@@ -1877,9 +1877,39 @@ func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
 		if err != nil {
 			return created, err
 		}
+		// C2-lite: el contenido del episodio (4000 chars ≈ 900 tokens) se
+		// trunca a 512 tokens en drawer/root, dejando sin vector los turnos
+		// finales. Re-embedamos la segunda mitad de los turnos en
+		// vectors_room, que HybridV4 ya fusiona por RRF sin tocar el texto
+		// de BM25 ni el esquema de vectores.
+		if tail := episodeTailText(room, content); tail != "" {
+			vec, err := c.embedder.EmbedQuery(tail, map[string]any{"level": "room"})
+			if err != nil {
+				return created, fmt.Errorf("episode tail embed %s: %w", res.ID, err)
+			}
+			if err := c.vectors.Insert(res.ID, EmbeddingMap{Room: vec}); err != nil {
+				return created, fmt.Errorf("episode tail vector %s: %w", res.ID, err)
+			}
+		}
 		created++
 	}
 	return created, nil
+}
+
+// episodeTailText devuelve la segunda mitad de los turnos de un episodio
+// (sin la cabecera), precedida del room, para darle un vector propio en
+// vectors_room cuando drawer/root truncan el contenido por límite de tokens.
+func episodeTailText(room, content string) string {
+	lines := strings.Split(strings.TrimSpace(content), "\n")
+	if len(lines) < 5 { // cabecera + <4 turnos: ya cabe entero en 512 tokens
+		return ""
+	}
+	turns := lines[1:]
+	tail := strings.Join(turns[len(turns)/2:], "\n")
+	if strings.TrimSpace(tail) == "" {
+		return ""
+	}
+	return room + ":\n" + tail
 }
 
 // ────────────────────────────────────────────

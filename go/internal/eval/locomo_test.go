@@ -47,7 +47,7 @@ func TestRunLoCoMoSynthetic(t *testing.T) {
 	}
 	defer st.Close()
 	c := core.NewGinapseCore(st, stub.NewStubVectorStore(), stub.DeterministicEmbedder{}, stub.StableScheduler{})
-	rep, err := RunLoCoMo(c, samples, 200, false)
+	rep, err := RunLoCoMo(c, samples, 200, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,6 +65,48 @@ func TestRunLoCoMoSynthetic(t *testing.T) {
 	// el turno D1:1 existe vía topic_key (el core asigna el ID)
 	if _, ok, err := st.FindByTopicKey("session_1/D1:1", "locomo-conv-x", "project"); err != nil || !ok {
 		t.Fatalf("falta obs session_1/D1:1 (ok=%v err=%v)", ok, err)
+	}
+}
+
+func TestRunLoCoMoExcludeAdversarial(t *testing.T) {
+	// Categoría 5 = adversarial_answer: Engram la excluye (N=1536 = cats 1-4).
+	raw := []map[string]any{{
+		"sample_id": "conv-adv",
+		"conversation": map[string]any{
+			"session_1": []map[string]any{
+				{"speaker": "A", "dia_id": "D1:1", "text": "Caroline visited the museum on Monday"},
+			},
+		},
+		"qa": []map[string]any{
+			{"question": "When did Caroline visit the museum?", "answer": "Monday", "evidence": []string{"D1:1"}, "category": 2},
+			{"question": "What did Caroline realize?", "adversarial_answer": "No answer", "evidence": []string{"D1:1"}, "category": 5},
+		},
+	}}
+	path := filepath.Join(t.TempDir(), "locomo-adv.json")
+	b, _ := json.Marshal(raw)
+	if err := os.WriteFile(path, b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	samples, err := LoadLoCoMo(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(t.TempDir()+"/t.db", store.SchemaSQL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	c := core.NewGinapseCore(st, stub.NewStubVectorStore(), stub.DeterministicEmbedder{}, stub.StableScheduler{})
+	repAll, err := RunLoCoMo(c, samples, 200, false, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repAligned, err := RunLoCoMo(c, samples, 200, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repAll.N != 2 || repAligned.N != 1 {
+		t.Fatalf("N all=%d aligned=%d, want 2, 1", repAll.N, repAligned.N)
 	}
 }
 

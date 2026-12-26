@@ -252,8 +252,14 @@ func collectMemory() MemoryReport {
 	return rep
 }
 
+// locomoCategoryAdversarial — categoría 5 del dataset LoCoMo: preguntas
+// adversariales con `adversarial_answer` (sin respuesta). Engram las excluye
+// de su benchmark de recuperación (N=1536 = categorías 1-4 con evidencia).
+const locomoCategoryAdversarial = 5
+
 // RunLoCoMo — ingest + eval. k debe ser ≥ 200 para cubrir R@200.
-func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bool) (LoCoMoReport, error) {
+// excludeAdversarial omite la categoría 5 para alinear N con Engram (1536).
+func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest, excludeAdversarial bool) (LoCoMoReport, error) {
 	if k < 200 {
 		k = 200
 	}
@@ -287,6 +293,9 @@ func RunLoCoMo(c *core.GinapseCore, samples []LoCoMoSample, k int, skipIngest bo
 			}
 		}
 		for _, q := range s.QA {
+			if excludeAdversarial && q.Category == locomoCategoryAdversarial {
+				continue
+			}
 			ev := make([]string, 0, len(q.Evidence))
 			for _, e := range q.Evidence {
 				if id, ok := idMap[e]; ok { // dia_id → ID asignado por el core

@@ -347,6 +347,27 @@ GINAPSE_BACKEND=chdb GINAPSE_SCHED=inline \
 | `GINAPSE_RERANK_TOPN` | `200` | Top-N a reordenar (default del core: 50; 40 empeora) |
 | `TEI_RERANK_URL` | `http://localhost:8092` | Servicio `/rerank` |
 
+### Alinear con Engram (N=1536, excluir adversariales)
+
+El N=1536 de Engram corresponde a **categorías 1–4 con evidencia** de
+`locomo10.json` (282 + 321 + 92 + 841 = 1536); la categoría 5 son las 446
+preguntas adversariales (`adversarial_answer`, sin respuesta) que Engram
+excluye y que nuestro bench incluía por defecto:
+
+```bash
+cd ~/bench-262
+GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
+CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
+./ginapse eval-locomo --data ./locomo10.json --samples 10 --k 200 --exclude-adversarial \
+  2> ./engram-aligned-stderr.log | tee ./engram-aligned-report.json
+```
+
+~2–3 h (10 muestras). `n` debe salir ~1536 (o ~1531 si alguna evidencia no
+resuelve por `topic_key`). Comparar directamente con Engram (R@50 0,9329 /
+MRR 0,5427 / R@1 0,4095 / R@200 0,9759).
+
 ### Repetir solo el eval
 
 Añadir `--skip-ingest` reutiliza la BD y resuelve `dia_id → ID` por `topic_key` (útil para comparar `GINAPSE_W_FTS` / `GINAPSE_RERANK` sin reingestar; `ingested_turns` saldrá `0`). Para el número absoluto definitivo, correr sin `--skip-ingest` sobre BD limpia.

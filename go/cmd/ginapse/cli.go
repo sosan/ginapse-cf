@@ -222,6 +222,7 @@ func runEvalLoCoMo(args []string, c *core.GinapseCore) error {
 	skip := 0
 	k := 200
 	skipIngest := false
+	excludeAdversarial := false
 	for i := 0; i < len(args); i++ {
 		if args[i] == "--data" && i+1 < len(args) {
 			data = args[i+1]
@@ -242,9 +243,12 @@ func runEvalLoCoMo(args []string, c *core.GinapseCore) error {
 		if args[i] == "--skip-ingest" {
 			skipIngest = true
 		}
+		if args[i] == "--exclude-adversarial" {
+			excludeAdversarial = true
+		}
 	}
 	if data == "" {
-		return fmt.Errorf("uso: ginapse eval-locomo --data <locomo10.json> [--samples N] [--skip N] [--k 200] [--skip-ingest]")
+		return fmt.Errorf("uso: ginapse eval-locomo --data <locomo10.json> [--samples N] [--skip N] [--k 200] [--skip-ingest] [--exclude-adversarial]")
 	}
 	samples, err := eval.LoadLoCoMo(data)
 	if err != nil {
@@ -256,7 +260,7 @@ func runEvalLoCoMo(args []string, c *core.GinapseCore) error {
 	if maxSamples > 0 && maxSamples < len(samples) {
 		samples = samples[:maxSamples]
 	}
-	rep, err := eval.RunLoCoMo(c, samples, k, skipIngest)
+	rep, err := eval.RunLoCoMo(c, samples, k, skipIngest, excludeAdversarial)
 	if err != nil {
 		return err
 	}

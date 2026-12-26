@@ -90,6 +90,12 @@ Conclusión: DuckDB pierde por vectores (brute-force sin ANN ni umbral fino), no
 
 ## ColBERT / late interaction (MaxSim)
 
+**Alineación de metodología (C4)**: el `N=1536` de Engram son las categorías
+1–4 con evidencia de `locomo10.json` (282+321+92+841 = 1536); la categoría 5
+son 446 preguntas adversariales (`adversarial_answer`, sin respuesta) que
+nuestro `eval-locomo` incluía (1982 con evidencia). `--exclude-adversarial`
+alinea el benchmark con Engram para comparar R@50/MRR sobre el mismo conjunto.
+
 Ningún motor columnar lo soporta nativo (ni CH 26.2 ni DuckDB). Se implementa como
 multi-vector + MaxSim en el reranker (ya tenemos cross-encoder bge-reranker-base como
 señal de rerank). Bench: rerank top-200 ayuda (87.4% con rerank vs 82.2% sin), top-40

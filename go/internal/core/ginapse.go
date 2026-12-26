@@ -1824,14 +1824,7 @@ func (c *GinapseCore) MemConsolidate(project string, since *int64) (Consolidatio
 const episodeMinObs = 3
 
 // episodeMaxChars — tope del contenido del episodio (títulos + extractos).
-// Se mantiene por debajo de la ventana de 512 tokens de TEI (bge-base-en-v1.5):
-// con 4000 chars (~900 tokens) el embedder truncaba silenciosamente los turnos
-// finales de la sesión en los niveles drawer/root, aunque BM25 los indexara.
-const episodeMaxChars = 1900
-
-// episodeExcerptMax — tope por turno; se reduce adaptativamente para que
-// TODOS los turnos del room quepan dentro de episodeMaxChars.
-const episodeExcerptMax = 160
+const episodeMaxChars = 4000
 
 // MemConsolidateEpisodes — consolida cada room del proyecto en un episodio
 // buscable: una observación tipo "episode" con topic_key room+"/episode"
@@ -1859,13 +1852,21 @@ func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
 			continue
 		}
 		sort.SliceStable(list, func(i, j int) bool { return list[i].CreatedAt < list[j].CreatedAt })
+		var b strings.Builder
+		b.WriteString("Episode summary of " + room + "\n")
+		for i := range list {
+			if b.Len() > episodeMaxChars {
+				break
+			}
+			b.WriteString("- " + list[i].Title + ": " + BuildExcerpt(list[i].Content, 160) + "\n")
+		}
 		tk := room + "/episode"
-		content := buildEpisodeContent(room, list)
+		content := b.String()
 		if existing, ok, err := c.store.FindByTopicKey(tk, project, "project"); err == nil && ok && existing.Content == content {
 			continue // sin cambios: no re-embeddar
 		}
 		_, err := c.MemSave(MemSaveInput{
-			Title:    "Episode summary: " + room,
+			Title:    "Episode: " + room,
 			Type:     ObsEpisode,
 			Content:  content,
 			TopicKey: &tk,
@@ -1879,32 +1880,6 @@ func (c *GinapseCore) MemConsolidateEpisodes(project string) (int, error) {
 		created++
 	}
 	return created, nil
-}
-
-// buildEpisodeContent agrega todos los turnos del room en un episodio que
-// cabe en episodeMaxChars (~512 tokens TEI). El extracto por turno se ajusta
-// al nº de turnos para que ninguno quede fuera por truncación del embedder.
-func buildEpisodeContent(room string, list []Observation) string {
-	header := "Episode summary of " + room + "\n"
-	// Presupuesto exacto: header + "- " + Title + ": " + excerpt + "\n" por turno.
-	overhead := len(header) + len(list)*5 // "- " + ": " + "\n"
-	for i := range list {
-		overhead += len(list[i].Title)
-	}
-	excerptBudget := episodeMaxChars - overhead
-	if excerptBudget < 0 {
-		excerptBudget = 0
-	}
-	maxExcerpt := excerptBudget / len(list)
-	if maxExcerpt > episodeExcerptMax {
-		maxExcerpt = episodeExcerptMax
-	}
-	var b strings.Builder
-	b.WriteString(header)
-	for i := range list {
-		b.WriteString("- " + list[i].Title + ": " + BuildExcerpt(list[i].Content, maxExcerpt) + "\n")
-	}
-	return b.String()
 }
 
 // ────────────────────────────────────────────

@@ -2,8 +2,7 @@
 
 Persistent AI memory — **local-first, cloud-ready**.
 
-Combines the best of three projects:
-- **[Ginapse](https://github.com/Gentleman-Programming/ginapse)** — agent-curated summaries, 20 MCP tools, session lifecycle
+Combines ideas from two open-source projects:
 - **[MemPalace](https://github.com/mempalace/mempalace)** — verbatim storage, palace structure, hybrid v4 retrieval
 - **[json2vec](https://github.com/json2vec/json2vec)** — structure-aware attributed embeddings per palace level
 
@@ -30,22 +29,6 @@ npm run mcp
 ```
 
 Full setup: **[SETUP.md](./SETUP.md)**
-
----
-
-## What's new vs Ginapse original
-
-| Feature | Ginapse | ginapse-cf |
-|---|---|---|
-| Storage | SQLite local | SQLite / D1 / ClickHouse / Postgres |
-| Search | FTS5 only | FTS5 + semantic + temporal + preference (hybrid v4) |
-| Verbatim storage | ❌ | ✅ MemPalace layer |
-| Attributed embeddings | ❌ | ✅ json2vec (4 palace levels) |
-| Memory decay | ❌ | ✅ Ebbinghaus curves per ObsType |
-| Relation graph | ❌ | ✅ auto-detected + `mem_related` |
-| Sync protocol | git chunks | bidirectional push/pull |
-| Eval framework | ❌ | ✅ R@5/R@10 per strategy |
-| Privacy tiers | `<private>` tags | public / local / session / redacted |
 
 ---
 

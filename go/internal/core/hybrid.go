@@ -212,7 +212,9 @@ func HybridV4(input HybridV4Input) ([]ScoredResult, error) {
 
 	// ── RRF fusion with decay weight ──────────────────────────────────
 	// GINAPSE_W_FTS overrides the lexical weight in both paths (BM25 and FTS).
-	ftsW := 0.30
+	// 0.45 = default validado en LoCoMo (samples=3, N=494: R@50 0.8422 vs
+	// 0.8270 con 0.30, MRR 0.4700 vs 0.4261). 0 desactiva la señal léxica.
+	ftsW := 0.45
 	if v := os.Getenv("GINAPSE_W_FTS"); v != "" {
 		if f, err := strconv.ParseFloat(v, 64); err == nil {
 			ftsW = f

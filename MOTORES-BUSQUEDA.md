@@ -99,12 +99,17 @@ empeora (83.0%).
 
 1. ✅ **BM25 real en Go** (2026-12-19, commit 2b45952): Okapi BM25 (k1=1.2, b=0.75, IDF +1)
    sobre stats por proyecto (`fts_docs`/`fts_postings`), integrado en HybridV4 vía
-   `LexicalRanker` + max-normalization `/(rrfK+1)`. Bench CI (n=494, samples=3):
-   w_fts=0.30 → R@50 82.3 / R@200 95.6 / MRR 0.435; w_fts=0.45 → R@50 86.0 / R@200 96.7 /
-   MRR 0.472. Upgrade CH 25.8 → 26.2 hecho en CI/compose/Docker; filtrado FTS vía
-   índice `text` + `hasAnyTokens`. **Pendiente**: bench A/B post-upgrade (¿mejora
-   latencia/recall del FTS?) y decidir default `GINAPSE_W_FTS` (0.30 → 0.45). Esperar a
-   26.11+ sigue siendo opción a evaluar cuando llegue `bm25()` nativo.
+   `LexicalRanker` + max-normalization `/(rrfK+1)`. `RankBM25` consulta `fts_postings`
+   en una sola query `term IN (...)` (índice invertido `ORDER BY (project, term, doc_id)`).
+   Bench CI (n=494, samples=3): w_fts=0.30 → R@50 82.3 / R@200 95.6 / MRR 0.435;
+   w_fts=0.45 → R@50 86.0 / R@200 96.7 / MRR 0.472.
+   Bench host TEI nativo float32 (n=494, desde BD limpia): w_fts=0.30 → R@50 82,70 /
+   R@200 97,67 / MRR 0,4261; **w_fts=0.45 → R@50 84,22 / R@200 98,21 / MRR 0,4700**;
+   w_fts=0.45 + rerank top-200 (`bge-reranker-base` float32) → R@50 82,39 / R@200 98,21 /
+   MRR 0,4549 (**el reranker empeora en este stack**; el +5,2 pp de CI era con TEI int8).
+   **Decisión**: default `GINAPSE_W_FTS=0.45` (commit siguiente). El gap de ~9 pp con
+   Engram (93,29 % R@50) no se cierra con tuning ni rerank: exige mejor consolidación.
+   Esperar a 26.11+ sigue siendo opción a evaluar cuando llegue `bm25()` nativo.
 2. Si eso no basta: **Qdrant sparse (BM25) + dense hybrid** en entrypoint self-hosted,
    comparar contra CH 26.2.
 3. DuckDB solo si se implementa `match_bm25` vía ext fts **y** se cierra primero la brecha

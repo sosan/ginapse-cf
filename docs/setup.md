@@ -153,7 +153,7 @@ sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-serv
 Comprobación correcta (**`/ping?user=...` devuelve 404 por diseño en 26.2**):
 
 ```bash
-curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT version()' && echo " <- CH ok"
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
 clickhouse-client -q "CREATE DATABASE IF NOT EXISTS ginapse"
 ```
 
@@ -188,7 +188,26 @@ curl -sf http://127.0.0.1:8091/info && echo " <- TEI listo"
 
 `drainTEIQueue()` del bench lee `/metrics` en `TEI_URL` (8091) y funciona igual que en Docker.
 
-Reranker opcional (segunda instancia, puerto 8092 / Prometheus 9002, cache separado):
+En contenedores sin systemd, usa `tmux`/`screen` para que TEI no muera al cerrar la terminal.
+
+### 3. Compilar ginapse-go y lanzar el A/B de puntuación desde cero
+
+Compilar el binario y bajar el dataset:
+
+```bash
+mkdir -p ~/bench-262
+if [ ! -d /workspace/ginapse-cf ]; then
+  git clone https://github.com/sosan/ginapse-cf /workspace/ginapse-cf
+fi
+cd /workspace/ginapse-cf/go
+go version   # requiere Go >= 1.26 (go.mod); si no está, instalar desde https://go.dev/dl/
+go build -o ~/bench-262/ginapse ./cmd/ginapse
+curl -sL -o ~/bench-262/locomo10.json \
+  https://raw.githubusercontent.com/snap-research/locomo/main/data/locomo10.json
+cd ~/bench-262
+```
+
+Arrancar el TEI de reranking una sola vez (puerto 8092 / Prometheus 9002, cache separado; sobrevive a los resets de ClickHouse):
 
 ```bash
 mkdir -p ~/tei-rerank-data
@@ -196,14 +215,68 @@ nohup text-embeddings-router --model-id BAAI/bge-reranker-base \
   --port 8092 --prometheus-port 9002 \
   --huggingface-hub-cache ~/tei-rerank-data \
   > ~/tei-1.7.4/tei-rerank.log 2>&1 &
-for i in $(seq 1 60); do curl -sf http://127.0.0.1:8092/info >/dev/null && break; sleep 10; done
+for i in $(seq 1 60); do curl -sf http://127.0.0.1:8092/info && break; sleep 10; done
 ```
 
-En contenedores sin systemd, usa `tmux`/`screen` para que TEI no muera al cerrar la terminal.
+Helper para dejar ClickHouse vacío (defínelo **en la misma shell** donde lances
+A y B; si abres otra terminal, vuelve a pegarlo, o ejecuta las dos `curl`
+directamente). Si la BD ya está vacía (contenedor nuevo o `DROP` previo), no
+hace falta llamarlo antes de A; **sí es obligatorio entre A y B**, porque A
+deja 1451 observaciones + episodios:
 
-### 3. Compilar ginapse-go y lanzar el bench
+```bash
+reset_ch() {
+  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=DROP DATABASE ginapse'
+  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=CREATE DATABASE ginapse'
+}
+```
 
-Idéntico al paso A.2/A.3 (y A.4 si activas rerank).
+Baseline ya medido en este host con `GINAPSE_W_FTS=0.30` (peso anterior; hoy el
+default es 0.45), sin rerank y desde BD limpia:
+**R@50 0,8270 / R@200 0,9767 / MRR 0,4261 / eval 35m44s**.
+
+**Variante A — `w_fts=0.45` desde cero (~42 min):**
+
+```bash
+GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
+CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
+GINAPSE_W_FTS=0.45 \
+./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 \
+  2> ./tune-a-stderr.log | tee ./tune-a-report.json
+```
+
+Resultado medido en este host: **R@50 0,8422 / R@200 0,9821 / MRR 0,4700 / R@1 0,3502** (+1,52 pp R@50 y +4,39 pts MRR sobre el baseline).
+
+**Variante B — `w_fts=0.45` + `rerank=1` top-200 desde cero (~55–60 min):**
+
+```bash
+reset_ch() {
+  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=DROP DATABASE ginapse'
+  curl -s 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=CREATE DATABASE ginapse'
+}
+reset_ch
+
+cd ~/bench-262
+GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
+CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
+GINAPSE_W_FTS=0.45 GINAPSE_RERANK=1 GINAPSE_RERANK_TOPN=200 \
+TEI_RERANK_URL=http://localhost:8092 \
+./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 \
+  2> ./tune-b-stderr.log | tee ./tune-b-report.json
+```
+
+Resultado medido en este host: **R@50 0,8239 / R@200 0,9821 / MRR 0,4549 /
+R@1 0,3360**. El reranker no mejoró sobre A (R@200 idéntico, R@50 −1,83 pp):
+con `bge-reranker-base` float32 nativo desplaza evidencia fuera del top-50;
+`GINAPSE_W_FTS=0.45` sin rerank (variante A) es la mejor configuración medida.
+
+Tiempo total A + B: **~1h40–2h**. Comparar `tune-a-report.json` y
+`tune-b-report.json` contra el baseline (R@50 0,8270) y contra Engram
+(93,29 % R@50).
 
 ---
 
@@ -235,7 +308,7 @@ GINAPSE_BACKEND=chdb GINAPSE_SCHED=inline \
 | `TEI_URL` | `http://localhost:8091` | Embeddings y `/metrics` (drenaje de cola) |
 | `TEI_MODEL` / `TEI_DIMS` | `BAAI/bge-base-en-v1.5` / `768` | Metadatos del embedder |
 | `GINAPSE_SCHED` | `inline` | Embeds síncronos: 100 % de vectores antes del eval |
-| `GINAPSE_W_FTS` | `0.30` (default) / `0.45` | Peso de la señal léxica BM25 en HybridV4 |
+| `GINAPSE_W_FTS` | `0.45` (default; `0` = ablación, `0.30` = baseline anterior) | Peso de la señal léxica BM25 en HybridV4 |
 | `GINAPSE_RERANK` | `0` / `1` | Cross-encoder post-RRF |
 | `GINAPSE_RERANK_TOPN` | `200` | Top-N a reordenar (default del core: 50; 40 empeora) |
 | `TEI_RERANK_URL` | `http://localhost:8092` | Servicio `/rerank` |
@@ -251,9 +324,62 @@ Añadir `--skip-ingest` reutiliza la BD y resuelve `dia_id → ID` por `topic_ke
 | Síntoma | Causa / solución |
 |---|---|
 | `System has not been booted with systemd` | Contenedor sin systemd: usar `sudo service clickhouse-server start` o `sudo -u clickhouse clickhouse-server --config-file=... --daemon` |
-| `GET /ping?user=...` → **404** | Esperado en CH 26.2: usar `/?user=...&password=...&query=SELECT version()` |
+| `GET /ping?user=...` → **404** | Esperado en CH 26.2: usar `/?user=...&password=...&query=SELECT%20version()` (sin espacio sin escapar) |
+| `curl: (3) URL rejected: Malformed input` | Espacio sin escapar en la URL: usar `%20` o `curl -sG ... --data-urlencode 'query=SELECT version()'` |
 | `tei not reachable ... /info: connection refused` | TEI no arrancó; revisar `~/tei-1.7.4/tei.log` y arrancar con `--port 8091` |
 | `failed to build prometheus recorder: Address already in use` | TEI nativo quiere el puerto 9000, ocupado por CH: añadir `--prometheus-port 9001` |
 | `rustc 1.85.1 ... compatible dependency versions` | Usar `cargo install --path router -F ort --locked` o `cargo +stable ...` |
+| `Code: 243 ... NOT_ENOUGH_SPACE` (`Cannot reserve 1.00 MiB`) | Disco lleno durante `fts backfill`; ver **Recuperación tras disco lleno** abajo |
+| `/var/log/clickhouse-server/stderr.log` crece sin límite | Bucle de logging tras quedarse sin disco; truncar y reiniciar CH (ver abajo) |
 | `r_at_50 > 1` en reportes antiguos | Bug de duplicados por expansión de episodios, corregido en `34aa7b9` (R@50/P@50 deduplican) |
 | `SIGILL` con `GINAPSE_BACKEND=chdb` | CPU sin AVX2; usar `clickhouse-tei` |
+
+### Recuperación tras disco lleno (`Code: 243 / NOT_ENOUGH_SPACE`)
+
+En contenedores pequeños (p. ej. overlay de 60 GB), los `DROP DATABASE`
+repetidos, los caches de modelos TEI y el `target/` de compilación de Rust
+pueden llenar el disco. Cuando ClickHouse no puede reservar espacio para un
+insert, además entra en un **bucle de realimentación del logger**: al fallar
+`RotateBySizeStrategy::mustRotate` sobre `clickhouse-server.log` /
+`clickhouse-server.err.log`, escribe un stack trace por cada intento en
+`stderr.log`, que puede crecer a >20 GB en horas.
+
+Diagnóstico:
+
+```bash
+df -h /
+du -xhd1 /var/log /root /var/lib/clickhouse 2>/dev/null | sort -hr | head -25
+ls -lhS /var/log/clickhouse-server/
+```
+
+Liberar espacio (el binario `text-embeddings-router` ya está en `~/.cargo/bin`,
+así que borrar `target/` no afecta a TEI 8091/8092):
+
+```bash
+rm -rf ~/tei-1.7.4/target /root/.cargo/registry/cache /root/.cargo/registry/src /root/.cache/go-build
+sudo find /var/log/clickhouse-server -type f -name '*.log.*' -delete
+sudo truncate -s 0 /var/log/clickhouse-server/clickhouse-server.log \
+                  /var/log/clickhouse-server/clickhouse-server.err.log \
+                  /var/log/clickhouse-server/stderr.log
+df -h /
+```
+
+Si hiciera falta borrar también los datos de ClickHouse (⚠ **destruye la BD
+`ginapse` completa**; solo en un contenedor de bench):
+
+```bash
+sudo service clickhouse-server stop
+sudo rm -rf /var/lib/clickhouse/*
+sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-server /var/run/clickhouse-server
+sudo service clickhouse-server start || \
+  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+sleep 5
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+clickhouse-client -q "CREATE DATABASE IF NOT EXISTS ginapse"
+```
+
+Si `CH ok` no aparece o da `Connection refused (localhost:9000)`, revisar
+`tail -40 /var/log/clickhouse-server/clickhouse-server.err.log` y
+`tail -40 /var/log/clickhouse-server/stderr.log` y relanzar directamente como
+usuario `clickhouse`. Tras recuperar espacio y verificar `CH ok`, relanzar la
+variante pendiente con `reset_ch`.

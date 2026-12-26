@@ -16,7 +16,7 @@ import (
 const serverName = "ginapse"
 const serverVersion = "0.1.0"
 
-// NewServer builds the stdio MCP server with the 29-tool registry.
+// NewServer builds the stdio MCP server with the 33-tool registry.
 func NewServer(c *core.GinapseCore) (*mcp.Server, error) {
 	s := mcp.NewServer(&mcp.Implementation{Name: serverName, Version: serverVersion}, nil)
 

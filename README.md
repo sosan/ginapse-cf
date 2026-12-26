@@ -6,16 +6,19 @@ Combines ideas from two open-source projects:
 - **[MemPalace](https://github.com/mempalace/mempalace)** — verbatim storage, palace structure, hybrid v4 retrieval
 - **[json2vec](https://github.com/json2vec/json2vec)** — structure-aware attributed embeddings per palace level
 
-Runs anywhere via ports & adapters — same codebase, zero lock-in.
+Runs anywhere via ports & adapters — same domain model, zero lock-in. Two
+implementations share the architecture: **TypeScript** (`src/`, Node +
+Cloudflare Workers, 33 MCP tools) and **Go** (`go/`, active port with the same
+33 MCP tools, `chdb` embedded by default and the `eval-locomo` benchmark).
 
 ```
 Agent (Claude Code / Cursor / Gemini CLI / any MCP)
-    ↓ MCP stdio (local) or HTTP/SSE (cloud/self-hosted)
-GinapseCore  ←── 20 MCP tools, environment-agnostic
-    ├── IStore       → SQLite | D1 | ClickHouse | Postgres
-    ├── IVectorStore → LanceDB | Vectorize | ClickHouse | Qdrant
-    ├── IEmbedder    → Ollama | TEI | Workers AI | json2vec
-    └── IScheduler   → AsyncScheduler | WaitUntilScheduler (CF)
+    ↓ MCP stdio or HTTP/SSE (:7437)
+GinapseCore  ←── environment-agnostic business logic
+    ├── IStore       → SQLite | D1 | ClickHouse | chDB | DuckDB | Postgres | ScyllaDB
+    ├── IVectorStore → LanceDB | Vectorize | ClickHouse | chDB | DuckDB | Qdrant
+    ├── IEmbedder    → FastEmbed (ONNX) | Ollama | TEI | Workers AI | hash
+    └── IScheduler   → AsyncScheduler | InlineScheduler | WaitUntilScheduler (CF)
 ```
 
 ---
@@ -140,15 +143,42 @@ set `TEI_DIMS=1024` — update ClickHouse and LanceDB index dimensions too.
 
 ## Architecture
 
+### Implementations & backends
+
+| Implementation | Entrypoints | Backends | Status |
+|---|---|---|---|
+| **TypeScript** (`src/`) | `npm run mcp`, `npm run serve`, `npm run deploy` | SQLite + LanceDB + Ollama; D1 + Vectorize + Workers AI (CF); ClickHouse / ScyllaDB / Postgres + Qdrant (self-hosted) | Original ports & adapters; frozen at Go parity |
+| **Go** (`go/`) | `ginapse mcp`, `ginapse serve`, `ginapse eval-locomo` | **`chdb`** (default, embedded), `clickhouse`/`clickhouse-tei`, `duckdb`/`duckdb-tei`, `local`, `selfhosted` | Active port: 32/32 parity + LoCoMo benchmark |
+
+Go backends (`GINAPSE_BACKEND`):
+
+| Backend | Storage + vectors | Embedder |
+|---|---|---|
+| `chdb` *(default)* / `chdb-tei` | chDB in-process (`$CHDB_PATH`; requires AVX2) | FastEmbed ONNX 384 d, or TEI when `TEI_URL` is set |
+| `clickhouse` / `clickhouse-tei` | ClickHouse HTTP: `observations`, `vectors_*` (4 palace levels), `fts_docs`/`fts_postings` | TEI (768 d default) or FastEmbed |
+| `duckdb` / `duckdb-tei` | Single-file DuckDB (`-tags duckdb`), `DOUBLE[]` brute-force cosine | TEI or FastEmbed |
+| `local` | SQLite + HNSW-in-SQLite | In-process FastEmbed |
+| `selfhosted` | Postgres + Qdrant | In-process FastEmbed |
+
+ClickHouse lexical ranking is **Okapi BM25 implemented in Go**
+(`go/internal/clickhouse/fts.go`) over the `fts_postings` inverted index
+(`ORDER BY (project, term, doc_id)`), queried in a single `term IN (...)`
+statement per search. CH 26.2 `TYPE text` indexes are not used.
+See **[MOTORES-BUSQUEDA.md](./MOTORES-BUSQUEDA.md)**.
+
 ### Hybrid v4 retrieval (5 signals, RRF fusion)
 
-| Signal | Backend | Weight |
+| Signal | Source | Notes |
 |---|---|---|
-| FTS keyword | SQLite / D1 / ClickHouse | 0.30 |
-| Semantic (drawer level) | LanceDB / Vectorize / ClickHouse | 0.35 |
-| Temporal proximity | same as FTS | 0.20 |
-| Preference patterns | ScyllaDB counters / search_log | additive |
-| Decay strength | Ebbinghaus | additive |
+| Lexical | `RankBM25` (Go BM25 on `fts_postings` in CH) or `Store.Search` (FTS5 / tokenbf+ngrambf / LIKE) | `GINAPSE_W_FTS` (default 0.30; 0.45 tuned) |
+| Semantic | `vectors_drawer` + `vectors_room` + `vectors_root` (multi-level cosine) | `wing` excluded: measured regression |
+| Temporal proximity | Observations ±7 d around top semantic anchor | — |
+| Preference patterns | `search_log` last 30 d (`ObsType`/`TopicFamily`) | additive |
+| Decay strength | Ebbinghaus curves per ObsType | additive |
+| Optional rerank | Cross-encoder `bge-reranker-base` via TEI `/rerank` | `GINAPSE_RERANK=1`, `GINAPSE_RERANK_TOPN=200` (top-40 worsens recall) |
+
+Local benchmark: `ginapse eval-locomo --data locomo10.json --samples 3 --k 200`
+with `GINAPSE_SCHED=inline` — full commands in **[docs/setup.md](./docs/setup.md)**.
 
 ### HybridStore routing (ClickHouse + ScyllaDB)
 
@@ -215,7 +245,9 @@ npm run typecheck
 
 ---
 
-## MCP Tools (20)
+## MCP Tools (33)
+
+Mismo registro en TypeScript (`src/mcp/tools.ts`) y Go (`go/internal/mcp`).
 
 ### Write
 | Tool | Purpose |
@@ -226,20 +258,36 @@ npm run typecheck
 | `mem_capture_passive` | Extract learnings from output — no LLM call |
 | `mem_save_prompt` | Store prompt context for next mem_save |
 
-### Read — progressive disclosure
-| Tool | Tokens | Purpose |
-|---|---|---|
-| `mem_search` | ~100/result | Hybrid v4 — compact results |
-| `mem_timeline` | ~200/result | Session context (layer 2) |
-| `mem_get_observation` | full | Full content + verbatim (layer 3) |
-| `mem_context` | ~150/result | Previous session injection |
-| `mem_related` | varies | Graph traversal |
+### Read & retrieval — progressive disclosure
+| Tool | Purpose |
+|---|---|
+| `mem_search` | Hybrid v4 (5 signals RRF), compact results + episode expansion |
+| `mem_search_planned` | Planned room-scoped search with escalation to project-wide (v0.7) |
+| `mem_timeline` | Chronological context around an observation (layer 2) |
+| `mem_get_observation` | Full content + verbatim (layer 3) |
+| `mem_context` | Previous session injection |
+| `mem_related` | Relation graph traversal |
+| `mem_graph_expand` | Manual BFS traversal to a given depth (v0.4) |
+
+### Beliefs & consolidation
+| Tool | Purpose |
+|---|---|
+| `mem_beliefs` | List active beliefs for a project, sorted by confidence (v0.3) |
+| `mem_belief_get` | Belief with evidence observations and contradictions (v0.3) |
+| `mem_consolidate` | Trigger belief formation manually (v0.3) |
+
+### Relations
+| Tool | Purpose |
+|---|---|
+| `mem_link` | Create or update a relation between two observations (v0.6) |
+| `mem_unlink` | Remove all relations between two observations (v0.6) |
+| `mem_relations` | List relations for an observation (v0.6) |
 
 ### Session lifecycle
 | Tool | Purpose |
 |---|---|
 | `mem_session_start` | Register + inject previous context |
-| `mem_session_end` | Mark complete |
+| `mem_session_end` | Mark complete + schedule consolidation |
 | `mem_session_summary` | Goal/Discoveries/Accomplished/Next/Files |
 | `mem_current_project` | Detect project from cwd — never errors |
 
@@ -250,6 +298,15 @@ npm run typecheck
 | `mem_judge` | Resolve conflict — soft-delete loser |
 | `mem_compare` | Attributed similarity per palace level |
 | `mem_merge_projects` | Merge project name variants |
+
+### Portability & addressing
+| Tool | Purpose |
+|---|---|
+| `mem_export` | Export project as a `.ginapsepack` JSON string (v0.6) |
+| `mem_import` | Import / merge a `.ginapsepack` (v0.6) |
+| `mem_resolve_uri` | Resolve a `ginapse://` URI to its entity (v0.7) |
+| `mem_room_overview` | Room-level L0 abstract / L1 overview (v0.7) |
+| `mem_session_export` | Export a session as inspectable Markdown (v0.7) |
 
 ### Observability
 | Tool | Purpose |
@@ -335,4 +392,18 @@ tests/
 ├── mcp-tools.test.ts
 ├── privacy.test.ts
 └── sync.test.ts
+go/                                     # Go implementation (active)
+├── cmd/ginapse/                        # mcp / serve / eval-locomo / CLI
+├── internal/
+│   ├── core/                           # GinapseCore, HybridV4, BM25, episodes, decay, graph
+│   ├── chdb/                           # embedded chDB adapter (AVX2)
+│   ├── clickhouse/                     # ClickHouse HTTP + RankBM25 + vectors_*
+│   ├── store/                          # SQLite, DuckDB, Postgres
+│   ├── embedder/                       # FastEmbed (ONNX), TEI, Ollama, hash
+│   ├── mcp/ / httpapi/ / sched/ / workingmem/ / eval/
+│   └── decision/ / llmcache/ / syncpkg/ / vector/ / stub/
+docs/
+├── setup.md                            # ClickHouse + TEI + ginapse-go (Docker / sin Docker)
+└── ...
+MOTORES-BUSQUEDA.md                     # motor research y resultados del bench
 ```

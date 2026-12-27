@@ -17,11 +17,14 @@ El binario Go se compila con `cd go && go build -o ../ginapse ./cmd/ginapse` (si
 
 ## Configuración por defecto de ClickHouse (obligatoria, Docker y nativo)
 
-Estos tres ficheros se aplican **siempre**, en **cada contenedor / host nuevo**:
+Estos cuatro ficheros se aplican **siempre**, en **cada contenedor / host nuevo**:
 - `no-stderr-flood.xml` corta el bucle de logging que puede llenar `stderr.log`
   con >20 GB cuando el disco se agota.
 - `no-async-insert.xml` evita `Code: 243 / WaitForAsyncInsert` al reservar 1 MiB
   (el cliente Go escribe `INSERT ... FORMAT JSONEachRow` síncrono).
+- `no-system-logs.xml` desactiva los `system.*_log` (tablas MergeTree) cuyos
+  hilos de fondo lanzan `Cannot reserve 1.00 MiB` al agotarse las reservas de
+  `DiskLocal` tras `DROP DATABASE`/inserts fallidos, aunque `df` muestre libre.
 - `ginapse.xml` define el usuario/DB del bench.
 
 ```bash
@@ -197,7 +200,7 @@ sudo apt-get install -y clickhouse-common-static=26.2.19.43 \
 ```
 
 Aplicar la **configuración por defecto de ClickHouse** (sección superior):
-copia los tres XML de `~/bench-262/ch-config/` a
+copia los cuatro XML de `~/bench-262/ch-config/` a
 `/etc/clickhouse-server/{config.d,users.d}/` y verifica `async_insert = 0`.
 
 Arranque (funciona tanto en host con systemd como en contenedor/WSL sin PID 1 systemd):
@@ -410,6 +413,37 @@ GINAPSE_BACKEND=chdb GINAPSE_SCHED=inline \
 | `GINAPSE_RERANK` | `0` / `1` | Cross-encoder post-RRF |
 | `GINAPSE_RERANK_TOPN` | `200` | Top-N a reordenar (default del core: 50; 40 empeora) |
 | `TEI_RERANK_URL` | `http://localhost:8092` | Servicio `/rerank` |
+
+### Barrida de `GINAPSE_W_FTS` sobre el subconjunto alineado (`--exclude-adversarial`, N=382)
+
+`reset_ch` **una sola vez** antes de la barrida; no repetir `DROP DATABASE` entre
+puntos (el ingest es idempotente por `topic_key` y `upsertFTSDocument` borra
+antes de reinsertar). Si aparece `Code: 243`, reiniciar CH para liberar las
+reservas de `DiskLocal`:
+
+```bash
+reset_ch
+cd ~/bench-262
+for w in 0.60 0.75; do
+  GINAPSE_BACKEND=clickhouse-tei CLICKHOUSE_URL=http://localhost:8123 \
+  CLICKHOUSE_DB=ginapse CLICKHOUSE_USER=ginapse CLICKHOUSE_PASSWORD=changeme \
+  TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+  CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
+  GINAPSE_W_FTS=$w \
+  ./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 --exclude-adversarial \
+    2> ./w${w/./}-stderr.log | tee ./w${w/./}-report.json
+done
+```
+
+| `GINAPSE_W_FTS` | R@1 | R@50 | R@200 | MRR |
+|---|---|---|---|---|
+| 0,45 *(default)* | 0,3351 | **0,8017** | 0,9817 | 0,4518 |
+| 0,60 | 0,3403 | 0,7985 | 0,9808 | 0,4568 |
+| 0,75 | pendiente | — | — | — |
+| Engram | 0,4095 | 0,9329 | 0,9759 | 0,5427 |
+
+Conclusión parcial: 0,60 está dentro del ruido de 0,45 (no sube R@50), así que
+**el default se mantiene en 0,45**.
 
 ### Alinear con Engram (N=1536, excluir adversariales)
 

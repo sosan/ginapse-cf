@@ -211,27 +211,56 @@ sudo apt-get install -y clickhouse-common-static=26.2.19.43 \
                         clickhouse-client=26.2.19.43
 ```
 
-Aplicar la **configuración por defecto de ClickHouse** (sección superior):
-copia los cuatro XML de `~/bench-262/ch-config/` a
-`/etc/clickhouse-server/{config.d,users.d}/` y verifica `async_insert = 0`.
-
-Arranque (funciona tanto en host con systemd como en contenedor/WSL sin PID 1 systemd):
+**Configuración obligatoria + arranque** (autocontenida; funciona tanto en host
+con systemd como en contenedor/WSL sin PID 1 systemd). Crea los 4 XML, los
+copia a `/etc/clickhouse-server/`, reinicia CH y verifica:
 
 ```bash
-sudo service clickhouse-server start || \
-  sudo -u clickhouse clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
-# si hay error de permisos:
+mkdir -p ~/bench-262/ch-config/{config.d,users.d}
+
+cat > ~/bench-262/ch-config/config.d/no-stderr-flood.xml <<'XML'
+<clickhouse>
+  <logger><level>warning</level><console>false</console><size>100M</size><count>1</count></logger>
+</clickhouse>
+XML
+cat > ~/bench-262/ch-config/users.d/ginapse.xml <<'XML'
+<clickhouse>
+  <users><ginapse>
+    <password>changeme</password>
+    <networks><ip>::/0</ip></networks>
+    <profile>default</profile><quota>default</quota>
+    <access_management>1</access_management>
+  </ginapse></users>
+</clickhouse>
+XML
+cat > ~/bench-262/ch-config/users.d/no-async-insert.xml <<'XML'
+<clickhouse>
+  <profiles><default><async_insert>0</async_insert></default></profiles>
+</clickhouse>
+XML
+cat > ~/bench-262/ch-config/config.d/no-system-logs.xml <<'XML'
+<clickhouse>
+  <query_log remove="remove"/><query_thread_log remove="remove"/>
+  <query_metric_log remove="remove"/><part_log remove="remove"/>
+  <metric_log remove="remove"/><asynchronous_metric_log remove="remove"/>
+  <trace_log remove="remove"/><processors_profile_log remove="remove"/>
+</clickhouse>
+XML
+
+sudo cp ~/bench-262/ch-config/config.d/*.xml /etc/clickhouse-server/config.d/
+sudo cp ~/bench-262/ch-config/users.d/*.xml /etc/clickhouse-server/users.d/
 sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-server /var/run/clickhouse-server
-```
 
-> **No uses `systemctl`** en contenedores: si PID 1 no es systemd devuelve
-> `System has not been booted with systemd as init system (PID 1). Can't operate.`
-> El comando `service ... || sudo -u clickhouse ... --daemon` de arriba cubre ambos casos.
+# No uses 'systemctl': en contenedores sin PID 1 systemd da
+# "System has not been booted with systemd as init system (PID 1). Can't operate."
+sudo service clickhouse-server start || \
+  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+sleep 8
 
-Comprobación correcta (**`/ping?user=...` devuelve 404 por diseño en 26.2**):
-
-```bash
+# Comprobación correcta (/ping?user=... devuelve 404 por diseño en 26.2)
 curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # debe ser 0
+clickhouse-client -q "SELECT name FROM system.tables WHERE database='system' AND name LIKE '%log%'"   # solo error_log, text_log
 clickhouse-client -q "CREATE DATABASE IF NOT EXISTS ginapse"
 ```
 
@@ -318,6 +347,8 @@ cd /workspace/ginapse-cf && git pull origin main && cd go && go build -o ~/bench
 df -h /                                                                 # >= 5 GB libres
 du -sh /var/log/clickhouse-server/*                                     # stderr.log NO debe crecer
 curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # 0
+clickhouse-client -q "SELECT name FROM system.tables WHERE database='system' AND name LIKE '%log%'"   # error_log, text_log
 curl -sf http://127.0.0.1:8091/info >/dev/null && echo " <- TEI 8091 ok"
 ```
 

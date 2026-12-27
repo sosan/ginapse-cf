@@ -199,6 +199,7 @@ mkdir -p ~/bench-262
 if [ ! -d /workspace/ginapse-cf ]; then
   git clone https://github.com/sosan/ginapse-cf /workspace/ginapse-cf
 fi
+sudo apt install -y golang
 cd /workspace/ginapse-cf/go
 go version   # requiere Go >= 1.26 (go.mod); evitar 'apt install golang' (puede traer versión antigua);
              # si falta, instalar el tarball oficial desde https://go.dev/dl/
@@ -306,7 +307,8 @@ CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
 | B `+ rerank=1` top-200 | 0,8239 | 0,9821 | 0,4549 |
 | C1 (comprimir episodios a 1900 chars, **revertido**) | 0,8104 | 0,9796 | 0,4566 |
 | C2-lite (vector de turnos finales en `vectors_room`, **revertido**) | 0,8175 | **0,9889** | 0,4521 |
-| Engram (referencia) | 0,9329 | 0,9759 | 0,5427 |
+| C4 `--exclude-adversarial` (`samples=3`, N=382) | 0,8017 | 0,9817 | 0,4518 |
+| Engram (referencia, cats 1-4) | 0,9329 | 0,9759 | 0,5427 |
 
 > **No reutilices nombres de log de variantes anteriores** (`c1-stderr.log`,
 > `tune-b-stderr.log`, …): si el bench «no responde», comprueba primero la

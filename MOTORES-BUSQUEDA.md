@@ -94,7 +94,13 @@ Conclusión: DuckDB pierde por vectores (brute-force sin ANN ni umbral fino), no
 1–4 con evidencia de `locomo10.json` (282+321+92+841 = 1536); la categoría 5
 son 446 preguntas adversariales (`adversarial_answer`, sin respuesta) que
 nuestro `eval-locomo` incluía (1982 con evidencia). `--exclude-adversarial`
-alinea el benchmark con Engram para comparar R@50/MRR sobre el mismo conjunto.
+alinea el benchmark con Engram. **Resultado inesperado** (`samples=3`, N=382):
+R@50 **0,8017** / R@200 0,9817 / MRR 0,4518 — al quitar adversariales R@50
+**baja** 4,05 pp frente a A (0,8422): esas preguntas eran más fáciles de
+recuperar y elevaban la media. El gap real con Engram (0,9329) sobre el mismo
+tipo de preguntas es de **13,12 pp** en R@50 y **9,09 pts** en MRR, aunque en
+R@200 vamos ligeramente por delante (0,9817 vs 0,9759): el problema está en
+el **ordenamiento del top-50**, no en encontrar la evidencia en la cola.
 
 Ningún motor columnar lo soporta nativo (ni CH 26.2 ni DuckDB). Se implementa como
 multi-vector + MaxSim en el reranker (ya tenemos cross-encoder bge-reranker-base como

@@ -61,6 +61,22 @@ cat > ~/bench-262/ch-config/users.d/no-async-insert.xml <<'XML'
   </profiles>
 </clickhouse>
 XML
+
+# Desactivar system.*_log (tablas MergeTree): sus hilos de fondo son los que
+# lanzan 'Cannot reserve 1.00 MiB' cuando las reservas de DiskLocal se agotan
+# tras DROP DATABASE / inserts fallidos, aunque df muestre 20 GB libres.
+cat > ~/bench-262/ch-config/config.d/no-system-logs.xml <<'XML'
+<clickhouse>
+  <query_log remove="remove"/>
+  <query_thread_log remove="remove"/>
+  <query_metric_log remove="remove"/>
+  <part_log remove="remove"/>
+  <metric_log remove="remove"/>
+  <asynchronous_metric_log remove="remove"/>
+  <trace_log remove="remove"/>
+  <processors_profile_log remove="remove"/>
+</clickhouse>
+XML
 ```
 
 - **Docker**: se montan en el `docker run` de la sección A.1 (`:ro`).
@@ -432,7 +448,7 @@ Añadir `--skip-ingest` reutiliza la BD y resuelve `dia_id → ID` por `topic_ke
 | `tei not reachable ... /info: connection refused` | TEI no arrancó; revisar `~/tei-1.7.4/tei.log` y arrancar con `--port 8091` |
 | `failed to build prometheus recorder: Address already in use` | TEI nativo quiere el puerto 9000, ocupado por CH: añadir `--prometheus-port 9001` |
 | `rustc 1.85.1 ... compatible dependency versions` | Usar `cargo install --path router -F ort --locked` o `cargo +stable ...` |
-| `Code: 243 ... NOT_ENOUGH_SPACE` (`Cannot reserve 1.00 MiB`, `WaitForAsyncInsert`) | Puede aparecer incluso con 20 GB libres por la reserva de `async_insert` de CH 26.2; desactivar `async_insert` (ver abajo) y, si el disco está lleno, aplicar **Recuperación tras disco lleno** |
+| `Code: 243 ... NOT_ENOUGH_SPACE` (`Cannot reserve 1.00 MiB`) | Con `df` libre, viene de `SystemLog::flushImpl` (`part_log`/`metric_log`/`trace_log`) al agotarse las reservas de `DiskLocal` tras `DROP DATABASE`/inserts fallidos; aplicar la config por defecto (`no-system-logs.xml`), **reiniciar CH** y evitar `DROP DATABASE` entre variantes |
 | `/var/log/clickhouse-server/stderr.log` crece sin límite | Bucle de logging tras quedarse sin disco; truncar y reiniciar CH (ver abajo) |
 | El bench «no responde» / no escribe reporte | Comprobar `df -h /` y `du -sh /var/log/clickhouse-server/*`; aplicar recuperación de disco lleno antes de relanzar |
 | Salida en `c1-stderr.log` o resultados repetidos | Se ejecutó un comando/binario de una variante antigua: `git pull && go build` y usar el nombre de log de la variante actual |

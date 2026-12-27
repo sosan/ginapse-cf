@@ -15,6 +15,64 @@ El binario Go se compila con `cd go && go build -o ../ginapse ./cmd/ginapse` (si
 
 ---
 
+## Configuración por defecto de ClickHouse (obligatoria, Docker y nativo)
+
+Estos tres ficheros se aplican **siempre**, en **cada contenedor / host nuevo**:
+- `no-stderr-flood.xml` corta el bucle de logging que puede llenar `stderr.log`
+  con >20 GB cuando el disco se agota.
+- `no-async-insert.xml` evita `Code: 243 / WaitForAsyncInsert` al reservar 1 MiB
+  (el cliente Go escribe `INSERT ... FORMAT JSONEachRow` síncrono).
+- `ginapse.xml` define el usuario/DB del bench.
+
+```bash
+mkdir -p ~/bench-262/ch-config/{config.d,users.d}
+
+cat > ~/bench-262/ch-config/config.d/no-stderr-flood.xml <<'XML'
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>false</console>
+    <size>100M</size>
+    <count>1</count>
+  </logger>
+</clickhouse>
+XML
+
+cat > ~/bench-262/ch-config/users.d/ginapse.xml <<'XML'
+<clickhouse>
+  <users>
+    <ginapse>
+      <password>changeme</password>
+      <networks><ip>::/0</ip></networks>
+      <profile>default</profile>
+      <quota>default</quota>
+      <access_management>1</access_management>
+    </ginapse>
+  </users>
+</clickhouse>
+XML
+
+cat > ~/bench-262/ch-config/users.d/no-async-insert.xml <<'XML'
+<clickhouse>
+  <profiles>
+    <default>
+      <async_insert>0</async_insert>
+    </default>
+  </profiles>
+</clickhouse>
+XML
+```
+
+- **Docker**: se montan en el `docker run` de la sección A.1 (`:ro`).
+- **Sin Docker**: copiar antes de arrancar CH:
+  ```bash
+  sudo cp ~/bench-262/ch-config/config.d/*.xml /etc/clickhouse-server/config.d/
+  sudo cp ~/bench-262/ch-config/users.d/*.xml /etc/clickhouse-server/users.d/
+  ```
+  y verificar `clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"` → `0`.
+
+---
+
 ## A) Con Docker (recomendado, paridad exacta con el CI)
 
 ### 1. Arrancar ClickHouse y TEI
@@ -23,10 +81,13 @@ El binario Go se compila con `cd go && go build -o ../ginapse ./cmd/ginapse` (si
 mkdir -p ~/bench-262/tei-data
 cd ~/bench-262
 
-# Tags exactos del CI
+# Tags exactos del CI + configuración por defecto (el usuario ginapse ya existe
+# en users.d, pero se mantienen las env vars por compatibilidad con el entrypoint)
 docker run -d --name bench-ch-262 --restart no \
   -e CLICKHOUSE_DB=ginapse -e CLICKHOUSE_USER=ginapse \
   -e CLICKHOUSE_PASSWORD=changeme -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
+  -v "$PWD/ch-config/config.d:/etc/clickhouse-server/config.d:ro" \
+  -v "$PWD/ch-config/users.d:/etc/clickhouse-server/users.d:ro" \
   -p 8123:8123 clickhouse/clickhouse-server:26.2
 
 docker run -d --name bench-tei-174 --restart no \
@@ -119,23 +180,9 @@ sudo apt-get install -y clickhouse-common-static=26.2.19.43 \
                         clickhouse-client=26.2.19.43
 ```
 
-Usuario/DB igual que en el CI:
-
-```bash
-sudo tee /etc/clickhouse-server/users.d/ginapse.xml >/dev/null <<'XML'
-<clickhouse>
-  <users>
-    <ginapse>
-      <password>changeme</password>
-      <networks><ip>::/0</ip></networks>
-      <profile>default</profile>
-      <quota>default</quota>
-      <access_management>1</access_management>
-    </ginapse>
-  </users>
-</clickhouse>
-XML
-```
+Aplicar la **configuración por defecto de ClickHouse** (sección superior):
+copia los tres XML de `~/bench-262/ch-config/` a
+`/etc/clickhouse-server/{config.d,users.d}/` y verifica `async_insert = 0`.
 
 Arranque (funciona tanto en host con systemd como en contenedor/WSL sin PID 1 systemd):
 
@@ -149,36 +196,6 @@ sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-serv
 > **No uses `systemctl`** en contenedores: si PID 1 no es systemd devuelve
 > `System has not been booted with systemd as init system (PID 1). Can't operate.`
 > El comando `service ... || sudo -u clickhouse ... --daemon` de arriba cubre ambos casos.
-
-**Configuración obligatoria del bench** (aplicar en **cada contenedor nuevo**;
-evita el bucle de `stderr.log` y el `Code: 243 / WaitForAsyncInsert`):
-
-```bash
-sudo tee /etc/clickhouse-server/config.d/no-stderr-flood.xml >/dev/null <<'XML'
-<clickhouse>
-  <logger>
-    <level>warning</level>
-    <console>false</console>
-    <size>100M</size>
-    <count>1</count>
-  </logger>
-</clickhouse>
-XML
-sudo tee /etc/clickhouse-server/users.d/no-async-insert.xml >/dev/null <<'XML'
-<clickhouse>
-  <profiles>
-    <default>
-      <async_insert>0</async_insert>
-    </default>
-  </profiles>
-</clickhouse>
-XML
-sudo service clickhouse-server stop
-sudo service clickhouse-server start || \
-  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
-sleep 8
-clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # debe ser 0
-```
 
 Comprobación correcta (**`/ping?user=...` devuelve 404 por diseño en 26.2**):
 
@@ -229,7 +246,6 @@ mkdir -p ~/bench-262
 if [ ! -d /workspace/ginapse-cf ]; then
   git clone https://github.com/sosan/ginapse-cf /workspace/ginapse-cf
 fi
-sudo apt install -y golang
 cd /workspace/ginapse-cf/go
 go version   # requiere Go >= 1.26 (go.mod); evitar 'apt install golang' (puede traer versión antigua);
              # si falta, instalar el tarball oficial desde https://go.dev/dl/
@@ -489,48 +505,21 @@ Si `CH ok` no aparece o da `Connection refused (localhost:9000)`, revisar
 usuario `clickhouse`. Tras recuperar espacio y verificar `CH ok`, relanzar la
 variante pendiente con `reset_ch`.
 
-**Fix permanente para que `stderr.log` no vuelva a llenarse**: cuando el disco
-se llena, el logger de CH falla al rotar y escribe un stack trace por intento
-en `stderr.log` (bucle que puede generar 20 GB). Desactivar la salida a consola
-y limitar el tamaño de rotación:
+**Prevención (ya incluida en la configuración por defecto)**: si aparece
+`WaitForAsyncInsert / NOT_ENOUGH_SPACE` con disco libre o `stderr.log` vuelve a
+crecer, significa que **los ficheros de `~/bench-262/ch-config/` no están
+aplicados en este contenedor**. Cópialos, trunca los logs y reinicia CH:
 
 ```bash
+sudo cp ~/bench-262/ch-config/config.d/*.xml /etc/clickhouse-server/config.d/
+sudo cp ~/bench-262/ch-config/users.d/*.xml /etc/clickhouse-server/users.d/
 sudo truncate -s 0 /var/log/clickhouse-server/stderr.log \
                   /var/log/clickhouse-server/clickhouse-server.log \
                   /var/log/clickhouse-server/clickhouse-server.err.log
-sudo tee /etc/clickhouse-server/config.d/no-stderr-flood.xml >/dev/null <<'XML'
-<clickhouse>
-  <logger>
-    <level>warning</level>
-    <console>false</console>
-    <size>100M</size>
-    <count>1</count>
-  </logger>
-</clickhouse>
-XML
 sudo service clickhouse-server stop
 sudo service clickhouse-server start || \
   sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
 sleep 8
-curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
-df -h /
-```
-
-**Mitigación para `WaitForAsyncInsert / NOT_ENOUGH_SPACE` con disco libre**: si
-CH 26.2 falla al reservar 1 MiB para `async_insert` aunque `df` muestre
-espacio, desactivarlo para el perfil del bench (el cliente Go escribe
-`INSERT ... FORMAT JSONEachRow` síncrono):
-
-```bash
-sudo tee /etc/clickhouse-server/users.d/no-async-insert.xml >/dev/null <<'XML'
-<clickhouse>
-  <profiles>
-    <default>
-      <async_insert>0</async_insert>
-    </default>
-  </profiles>
-</clickhouse>
-XML
-clickhouse-client -q "SYSTEM RELOAD CONFIG"
 clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # 0
+curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
 ```

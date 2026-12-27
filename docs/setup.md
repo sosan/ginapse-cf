@@ -482,11 +482,15 @@ done
 |---|---|---|---|---|
 | 0,45 *(default)* | 0,3351 | **0,8017** | 0,9817 | 0,4518 |
 | 0,60 | 0,3403 | 0,7985 | 0,9808 | 0,4568 |
-| 0,75 | pendiente | — | — | — |
-| Engram | 0,4095 | 0,9329 | 0,9759 | 0,5427 |
+| 0,75 | 0,3482 | 0,7894 | **0,9869** | 0,4591 |
+| Engram | 0,4095 | **0,9329** | 0,9759 | **0,5427** |
 
-Conclusión parcial: 0,60 está dentro del ruido de 0,45 (no sube R@50), así que
-**el default se mantiene en 0,45**.
+**Conclusión**: al subir `w_fts` de 0,45 → 0,60 → 0,75, R@1/MRR/R@200
+suben monotonamente (0,3351 → 0,3482 / 0,4518 → 0,4591 / 0,9817 → 0,9869),
+pero **R@50 baja** (0,8017 → 0,7985 → 0,7894): más peso léxico afila el
+top-1 pero desplaza evidencia fuera del top-50. El óptimo para R@50 es **0,45**
+(default actual) y **ningún valor de `w_fts` se acerca a Engram**: el gap de
+~13 pp en R@50 no es calibración de peso, sino calidad de la memoria/ranking.
 
 ### Alinear con Engram (N=1536, excluir adversariales)
 

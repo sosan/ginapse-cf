@@ -4,7 +4,8 @@
 // -tags duckdb; the default slim build returns an error from OpenDuckDB).
 // Single-file OLAP store: the ginapse-go binary applies duckdb_schema.sql
 // automatically on startup. FTS is tokenized LIKE matching in Go (DuckDB has
-// no tsvector); vectors live in-table as DOUBLE[] (see duckdb_vectors.go).
+// no tsvector); vectors live in-table as DOUBLE[] (o FLOAT[d] + DUCKIR_VSS
+// cuando DuckIR está activo; ver duckdb_vectors.go).
 package store
 
 import (
@@ -23,7 +24,9 @@ import (
 
 // DuckDBStore implements core.Store over an embedded DuckDB file.
 type DuckDBStore struct {
-	db *sql.DB
+	db     *sql.DB
+	dims   int64
+	duckIR bool
 }
 
 var _ core.Store = (*DuckDBStore)(nil)
@@ -55,7 +58,37 @@ func OpenDuckDB(cfg DuckDBConfig) (DuckDBBackend, error) {
 		_ = db.Close()
 		return nil, fmt.Errorf("duckdb: apply schema: %w", err)
 	}
-	return &DuckDBStore{db: db}, nil
+	duckIR := false
+	if cfg.DuckIR {
+		if cfg.Dims <= 0 {
+			_ = db.Close()
+			return nil, fmt.Errorf("duckdb: DuckIR requiere Dims > 0")
+		}
+		if err := initDuckIR(db, cfg.Dims); err != nil {
+			fmt.Fprintf(os.Stderr, "[ginapse-go] duckir no disponible (%v); fallback a DOUBLE[] + scan exacto\n", err)
+		} else {
+			duckIR = true
+			fmt.Fprintf(os.Stderr, "[ginapse-go] duckir activo: %s (%dd, cosine/u8)\n", duckIRVectorTable, cfg.Dims)
+		}
+	}
+	return &DuckDBStore{db: db, dims: cfg.Dims, duckIR: duckIR}, nil
+}
+
+// initDuckIR instala/carga la extensión de comunidad y crea la tabla FLOAT[d]
+// con su índice DUCKIR_VSS. Cualquier error (sin red, plataforma sin build)
+// devuelve error para que OpenDuckDB haga fallback sin romper el backend.
+func initDuckIR(db *sql.DB, dims int64) error {
+	for _, stmt := range []string{
+		"INSTALL duckir FROM community",
+		"LOAD duckir",
+		duckIRTableDDL(dims),
+		duckIRIndexDDL(),
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("%q: %w", stmt, err)
+		}
+	}
+	return nil
 }
 
 // execDuckDBSchema runs a multi-statement SQL script: comment lines are

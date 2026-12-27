@@ -71,6 +71,13 @@ Capacidades (verificadas en docs oficiales dic 2026):
   duckdb es binario igual que en CH.
 - **Multi-vector**: columnas `DOUBLE[]` + `list_cosine_similarity` (brute-force, sin ANN).
   ColBERT MaxSim se podría implementar en SQL con listas, pero O(n·m) sin índice.
+- **DuckIR (`GINAPSE_DUCKDB_DUCKIR=1`)**: migrado a `duckdb-go/v2 v2.20001.0`
+  (DuckDB **2.0.1**, requisito mínimo de la extensión de comunidad `duckir`).
+  Con el flag activo se crea `vectors_duckir` con `FLOAT[d]` fijo + índice
+  `DUCKIR_VSS (vec) WITH (metric='cosine', quantization='u8')`, y las queries
+  usan `ORDER BY array_cosine_distance(vec, ?::FLOAT[d]) ASC LIMIT k`. Si la
+  extensión no carga (sin red / sin AVX2), cae gracefulmente a `DOUBLE[]` +
+  scan exacto. Pendiente: validar el bench en host con AVX2.
 - **Grafo**: recursive CTE (`WITH RECURSIVE`) con benchmark BFS propio en el repo de DuckDB.
   BFS semántico en Go probado y **revertido** (87.4% → 77.5%, run 48738417861).
 - **vss ext**: HNSW experimental, no maduro para producción.

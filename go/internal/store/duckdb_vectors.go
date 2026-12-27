@@ -16,13 +16,17 @@ import (
 // (obs_id, level, vec DOUBLE[]). Cosine via list_cosine_similarity; brute-force
 // scan (no ANN index — DuckDB's vss extension needs a network install).
 type duckDBVectors struct {
-	db *sql.DB
+	db     *sql.DB
+	dims   int64
+	duckIR bool
 }
 
 var _ core.Vectors = (*duckDBVectors)(nil)
 
 // Vectors returns the vector port of the same DuckDB file.
-func (s *DuckDBStore) Vectors() core.Vectors { return &duckDBVectors{db: s.db} }
+func (s *DuckDBStore) Vectors() core.Vectors {
+	return &duckDBVectors{db: s.db, dims: s.dims, duckIR: s.duckIR}
+}
 
 // ddVecLiteral renders a []float64 as a DuckDB DOUBLE[] literal (floats only,
 // no injection surface).
@@ -45,8 +49,11 @@ func (v *duckDBVectors) Insert(id string, e core.EmbeddingMap) error {
 		if len(vec) == 0 {
 			continue
 		}
-		if _, err := v.db.Exec(`INSERT OR REPLACE INTO vectors (obs_id, level, vec) VALUES (?, ?, ?::DOUBLE[])`,
-			id, level, ddVecLiteral(vec)); err != nil {
+		stmt := `INSERT OR REPLACE INTO vectors (obs_id, level, vec) VALUES (?, ?, ?::DOUBLE[])`
+		if v.duckIR {
+			stmt = duckIRInsertSQL(v.dims)
+		}
+		if _, err := v.db.Exec(stmt, id, level, ddVecLiteral(vec)); err != nil {
 			return fmt.Errorf("duckdb: insert vector %s/%s: %w", id, level, err)
 		}
 	}
@@ -58,13 +65,24 @@ func (v *duckDBVectors) Query(embedding []float64, level string, topK int, thres
 		return []core.VectorMatch{}, nil
 	}
 	lit := ddVecLiteral(embedding)
-	query := `SELECT obs_id, list_cosine_similarity(vec, ?::DOUBLE[]) AS score FROM vectors WHERE level = ?`
-	args := []any{lit, level}
-	if hasThreshold {
-		query += ` AND list_cosine_similarity(vec, ?::DOUBLE[]) >= ?`
-		args = append(args, lit, threshold)
+	var query string
+	var args []any
+	if v.duckIR {
+		query = duckIRQuerySQL(v.dims, hasThreshold)
+		args = []any{lit, level}
+		if hasThreshold {
+			args = append(args, lit, threshold)
+		}
+		args = append(args, lit) // ORDER BY array_cosine_distance(vec, ?)
+	} else {
+		query = `SELECT obs_id, list_cosine_similarity(vec, ?::DOUBLE[]) AS score FROM vectors WHERE level = ?`
+		args = []any{lit, level}
+		if hasThreshold {
+			query += ` AND list_cosine_similarity(vec, ?::DOUBLE[]) >= ?`
+			args = append(args, lit, threshold)
+		}
+		query += ` ORDER BY score DESC LIMIT ?`
 	}
-	query += ` ORDER BY score DESC LIMIT ?`
 	args = append(args, topK)
 	rows, err := v.db.Query(query, args...)
 	if err != nil {
@@ -83,8 +101,12 @@ func (v *duckDBVectors) Query(embedding []float64, level string, topK int, thres
 }
 
 func (v *duckDBVectors) Delete(ids []string) error {
+	table := "vectors"
+	if v.duckIR {
+		table = duckIRVectorTable
+	}
 	for _, id := range ids {
-		if _, err := v.db.Exec(`DELETE FROM vectors WHERE obs_id = ?`, id); err != nil {
+		if _, err := v.db.Exec(`DELETE FROM `+table+` WHERE obs_id = ?`, id); err != nil {
 			return err
 		}
 	}
@@ -111,7 +133,11 @@ func (s *DuckDBStore) SetEmbedderVersion(version string) error {
 
 // StaleDimsIDs — observation ids whose stored vectors have dims ≠ currentDims.
 func (s *DuckDBStore) StaleDimsIDs(currentDims int64) ([]string, error) {
-	rows, err := s.db.Query(`SELECT DISTINCT obs_id FROM vectors WHERE len(vec) <> ? ORDER BY obs_id`, currentDims)
+	table := "vectors"
+	if s.duckIR {
+		table = duckIRVectorTable
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT obs_id FROM `+table+` WHERE len(vec) <> ? ORDER BY obs_id`, currentDims)
 	if err != nil {
 		return nil, err
 	}

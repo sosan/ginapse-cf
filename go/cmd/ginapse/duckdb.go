@@ -40,7 +40,11 @@ func buildDuckDBRuntime(forceTEI bool) (*backendRuntime, error) {
 		embedder = local
 	}
 
-	backend, err := storepkg.OpenDuckDB(storepkg.DuckDBConfig{Path: os.Getenv("DUCKDB_PATH")})
+	backend, err := storepkg.OpenDuckDB(storepkg.DuckDBConfig{
+		Path:   os.Getenv("DUCKDB_PATH"),
+		Dims:   int64(embedder.Dims()),
+		DuckIR: os.Getenv("GINAPSE_DUCKDB_DUCKIR") == "1",
+	})
 	if err != nil {
 		return nil, err
 	}

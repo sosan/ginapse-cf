@@ -128,6 +128,32 @@ func TestDuckDBStoreCRUD(t *testing.T) {
 	}
 }
 
+// DuckIR activado: si la extensión carga usa FLOAT[3] + DUCKIR_VSS; si no
+// (sin red / plataforma sin build) cae a DOUBLE[] + scan exacto. En ambos
+// casos insert/query/threshold deben funcionar igual.
+func TestDuckDBVectorsWithDuckIR(t *testing.T) {
+	s, err := OpenDuckDB(DuckDBConfig{Path: t.TempDir() + "/t.db", Dims: 3, DuckIR: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	v := s.Vectors()
+	if err := v.Insert("o1", core.EmbeddingMap{Root: []float64{1, 0, 0}}); err != nil {
+		t.Fatalf("Insert: %v", err)
+	}
+	if err := v.Insert("o2", core.EmbeddingMap{Root: []float64{0, 1, 0}}); err != nil {
+		t.Fatalf("Insert o2: %v", err)
+	}
+	matches, err := v.Query([]float64{1, 0, 0}, "root", 10, 0, false)
+	if err != nil || len(matches) != 2 || matches[0].ID != "o1" || matches[0].Score < 0.99 {
+		t.Fatalf("Query matches = %+v err=%v", matches, err)
+	}
+	matches, err = v.Query([]float64{1, 0, 0}, "root", 10, 0.5, true)
+	if err != nil || len(matches) != 1 || matches[0].ID != "o1" {
+		t.Fatalf("Query threshold matches = %+v err=%v", matches, err)
+	}
+}
+
 func TestDuckDBVectors(t *testing.T) {
 	s := openTestDuckDB(t)
 	v := s.Vectors()

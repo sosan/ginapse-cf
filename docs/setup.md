@@ -424,6 +424,28 @@ CLICKHOUSE_VECTOR_DIMS=768 CLICKHOUSE_NO_ANN=1 GINAPSE_SCHED=inline \
 
 ---
 
+### Backend DuckDB + DuckIR (`-tags duckdb`)
+
+Requiere compilar con el tag y CPU con **AVX2** (DuckDB 2.0.1):
+
+```bash
+cd /workspace/ginapse-cf/go
+go build -tags duckdb -o ~/bench-262/ginapse-duckdb ./cmd/ginapse
+cd ~/bench-262
+GINAPSE_BACKEND=duckdb-tei GINAPSE_DUCKDB_DUCKIR=1 \
+DUCKDB_PATH=$PWD/locomo.duckdb \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 GINAPSE_SCHED=inline \
+./ginapse-duckdb eval-locomo --data ./locomo10.json --samples 3 --k 200 \
+  2> ./duckir-stderr.log | tee ./duckir-report.json
+```
+
+`INSTALL duckir FROM community` se hace una sola vez (requiere red); si falla,
+el backend cae a `DOUBLE[]` + scan exacto con un aviso en stderr. Borrar
+`~/bench-262/locomo.duckdb` para repetir desde cero.
+
+---
+
 ## C) Atajo 100 % embebido (sin ClickHouse ni TEI)
 
 `GINAPSE_BACKEND=chdb` usa chDB en proceso + FastEmbed ONNX in-process (BGE-small-en-v1.5, **384 d**), sin servidores ni Docker:

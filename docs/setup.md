@@ -446,19 +446,47 @@ el backend cae a `DOUBLE[]` + scan exacto con un aviso en stderr. Borrar
 
 ---
 
-## C) Atajo 100 % embebido (sin ClickHouse ni TEI)
+## C) Backend embebido chDB (alternativa sin servidor ClickHouse)
 
-`GINAPSE_BACKEND=chdb` usa chDB en proceso + FastEmbed ONNX in-process (BGE-small-en-v1.5, **384 d**), sin servidores ni Docker:
+chDB reutiliza **el mismo adaptador `clickhouse.Store`** (`go/internal/chdb`),
+así que hereda `RankBM25` en Go sobre `fts_postings`, `GINAPSE_W_FTS=0.45` y
+el R@50 deduplicado. Requiere CPU con **AVX2** (el binario lo comprueba y da
+un error claro en lugar de `SIGILL`).
+
+### C.1) `chdb-tei` — mismo embedder que el bench ClickHouse (768 d)
+
+Sin servidor ClickHouse ni Docker; TEI sigue en 8091. Borrar `CHDB_PATH` para
+partir de BD limpia en cada corrida:
 
 ```bash
-cd go && go build -o ../ginapse ./cmd/ginapse
-GINAPSE_BACKEND=chdb GINAPSE_SCHED=inline \
-  ../ginapse eval-locomo --data ../locomo10.json --samples 3 --k 200 \
+cd /workspace/ginapse-cf && git pull origin main && cd go
+go build -o ~/bench-262/ginapse ./cmd/ginapse
+rm -rf ~/bench-262/chdb-data
+mkdir -p ~/bench-262/chdb-data
+
+cd ~/bench-262
+CHDB_PATH=$PWD/chdb-data GINAPSE_BACKEND=chdb-tei \
+TEI_URL=http://localhost:8091 TEI_MODEL=BAAI/bge-base-en-v1.5 TEI_DIMS=768 \
+CLICKHOUSE_VECTOR_DIMS=768 GINAPSE_SCHED=inline \
+./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 --exclude-adversarial \
+  2> ./chdb-tei-stderr.log | tee ./chdb-tei-report.json
+```
+
+Referencia en este dataset: ClickHouse 26.2 alineado (`w_fts=0.45`, N=382) →
+R@50 **0,8017** / R@200 0,9817 / MRR 0,4518. Motor chDB embebido ~26.5.x:
+servirá para confirmar si el gap con Engram (0,9329) es del motor o del core.
+
+### C.2) `chdb` — 100 % sin Docker ni TEI (FastEmbed ONNX, 384 d)
+
+```bash
+rm -rf ~/bench-262/chdb-data && mkdir -p ~/bench-262/chdb-data
+CHDB_PATH=$PWD/chdb-data GINAPSE_BACKEND=chdb GINAPSE_SCHED=inline \
+  ./ginapse eval-locomo --data ./locomo10.json --samples 3 --k 200 \
   2> ../chdb-stderr.log | tee ../chdb-report.json
 ```
 
-- Requiere CPU con **AVX2** (si no, `SIGILL`; el binario lo comprueba y da un error claro).
-- **No comparable con el CI**: otro motor (chDB ~26.5.x) y otro embedder (384 d vs TEI 768 d). Útil solo para perfilado local.
+Embedder in-process BGE-small-en-v1.5 (384 d): **no comparable con el CI**
+(768 d vía TEI), útil solo como smoke test local sin servicios externos.
 
 ---
 

@@ -78,6 +78,10 @@ Capacidades (verificadas en docs oficiales dic 2026):
   usan `ORDER BY array_cosine_distance(vec, ?::FLOAT[d]) ASC LIMIT k`. Si la
   extensión no carga (sin red / sin AVX2), cae gracefulmente a `DOUBLE[]` +
   scan exacto. Pendiente: validar el bench en host con AVX2.
+- **Alternativa chDB (`GINAPSE_BACKEND=chdb-tei`)**: chDB embebido reutiliza
+  el mismo `clickhouse.Store` (RankBM25 Go + `w_fts=0.45`), con TEI 768 d y
+  sin servidor ClickHouse; requiere AVX2. Útil como respaldo si `duckir` no
+  está disponible para la plataforma. Ver `docs/setup.md` sección C.
 - **Grafo**: recursive CTE (`WITH RECURSIVE`) con benchmark BFS propio en el repo de DuckDB.
   BFS semántico en Go probado y **revertido** (87.4% → 77.5%, run 48738417861).
 - **vss ext**: HNSW experimental, no maduro para producción.

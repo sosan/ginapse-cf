@@ -238,7 +238,9 @@ TEI_URL=http://127.0.0.1:8091 TEI_DIMS=768 GINAPSE_BACKEND=duckdb-tei go/bin/gin
 - `SetMaxOpenConns(1)`: DuckDB es single-writer.
 - El build default (sin `-tags duckdb`) sigue siendo slim/pure-Go: `OpenDuckDB` devuelve un error
   que indica recompilar con el tag. El driver es
-  [go-duckdb](https://github.com/marcboeker/go-duckdb) v2 (bindings prebuilt embebidos, CGO).
+  [duckdb-go](https://github.com/duckdb/duckdb-go) v2 `v2.20001.0` (DuckDB **2.0.1**, bindings
+  prebuilt embebidos, CGO; requiere CPU con **AVX2**). Versión mínima para la extensión
+  `duckir` (índice vectorial `DUCKIR_VSS`, Fase 2).
 
 ## `serve` HTTP (Fase 3)
 

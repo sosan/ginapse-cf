@@ -150,6 +150,36 @@ sudo chown -R clickhouse:clickhouse /var/lib/clickhouse /var/log/clickhouse-serv
 > `System has not been booted with systemd as init system (PID 1). Can't operate.`
 > El comando `service ... || sudo -u clickhouse ... --daemon` de arriba cubre ambos casos.
 
+**Configuración obligatoria del bench** (aplicar en **cada contenedor nuevo**;
+evita el bucle de `stderr.log` y el `Code: 243 / WaitForAsyncInsert`):
+
+```bash
+sudo tee /etc/clickhouse-server/config.d/no-stderr-flood.xml >/dev/null <<'XML'
+<clickhouse>
+  <logger>
+    <level>warning</level>
+    <console>false</console>
+    <size>100M</size>
+    <count>1</count>
+  </logger>
+</clickhouse>
+XML
+sudo tee /etc/clickhouse-server/users.d/no-async-insert.xml >/dev/null <<'XML'
+<clickhouse>
+  <profiles>
+    <default>
+      <async_insert>0</async_insert>
+    </default>
+  </profiles>
+</clickhouse>
+XML
+sudo service clickhouse-server stop
+sudo service clickhouse-server start || \
+  sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+sleep 8
+clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # debe ser 0
+```
+
 Comprobación correcta (**`/ping?user=...` devuelve 404 por diseño en 26.2**):
 
 ```bash

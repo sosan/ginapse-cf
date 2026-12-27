@@ -83,12 +83,24 @@ XML
 ```
 
 - **Docker**: se montan en el `docker run` de la sección A.1 (`:ro`).
-- **Sin Docker**: copiar antes de arrancar CH:
+- **Sin Docker** (o contenedor recién creado): copiar, **reiniciar CH** y verificar
+  antes de lanzar cualquier bench:
   ```bash
   sudo cp ~/bench-262/ch-config/config.d/*.xml /etc/clickhouse-server/config.d/
   sudo cp ~/bench-262/ch-config/users.d/*.xml /etc/clickhouse-server/users.d/
+
+  sudo service clickhouse-server stop
+  sudo service clickhouse-server start || \
+    sudo -u clickhouse /usr/bin/clickhouse-server --config-file=/etc/clickhouse-server/config.xml --daemon
+  sleep 8
+
+  curl -sf 'http://127.0.0.1:8123/?user=ginapse&password=changeme&query=SELECT%20version()' && echo " <- CH ok"
+  clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"   # debe ser 0
+  clickhouse-client -q "SELECT name FROM system.tables WHERE database='system' AND name LIKE '%log%'"
+  # debe mostrar solo: error_log, text_log
   ```
-  y verificar `clickhouse-client -q "SELECT value FROM system.settings WHERE name = 'async_insert'"` → `0`.
+  Si `CH ok` no aparece, `async_insert` no es `0` o siguen apareciendo
+  `part_log`/`metric_log`/`trace_log`, **no lances el bench** hasta aplicarlos.
 
 ---
 
